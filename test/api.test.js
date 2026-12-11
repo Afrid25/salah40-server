@@ -33,10 +33,9 @@ const record = (c, date, prayer, extra = {}) => PrayerRecord.create({
 });
 
 describe('configuration', () => {
-  const good = { MONGODB_URI: 'x', APP_ORIGIN: 'https://a.example', ENCRYPTION_KEY: 'ab'.repeat(32), ...AUTH_ENV };
-  test('risky features are off by default', () => {
-    const c = loadConfig(good);
-    assert.deepEqual([c.MINOR_REGISTRATION_ENABLED, c.TRACKER_REGISTRATION_ENABLED], [false, false]);
+  const good = { MONGODB_URI: 'x', APP_ORIGIN: 'https://a.example', ...AUTH_ENV };
+  test('registering children is off by default', () => {
+    assert.equal(loadConfig(good).MINOR_REGISTRATION_ENABLED, false);
   });
   test('production needs https, but no email service', () => {
     assert.ok(loadConfig({ ...good, NODE_ENV: 'production' }));

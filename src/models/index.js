@@ -59,16 +59,6 @@ export const MentorAuthorization = make('MentorAuthorization', {
   authorizedAt: Date,
 });
 
-export const OneTimeCode = make('OneTimeCode', {
-  purpose: req(String, { enum: ['INVITE', 'ACTIVATE', 'PASSWORD_RESET', 'MFA_RECOVERY'] }),
-  userId: id('User'),
-  participantId: id('Participant'),
-  codeHash: req(String),
-  attempts: { type: Number, default: 0 },
-  usedAt: Date,
-  expiresAt: req(Date, { expires: 0 }),
-}, [[{ codeHash: 1 }]]);
-
 export const Participant = make('Participant', {
   code: req(String, { unique: true }),
   displayName: req(String),

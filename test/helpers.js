@@ -17,7 +17,7 @@ export async function startWorld(overrides = {}) {
   const mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   const config = loadConfig({
     NODE_ENV: 'test', MONGODB_URI: mongo.getUri('salah40'), APP_ORIGIN: 'http://localhost:3000',
-    ENCRYPTION_KEY: 'ab'.repeat(32), ...AUTH_ENV, MINOR_REGISTRATION_ENABLED: 'true',
+    ...AUTH_ENV, MINOR_REGISTRATION_ENABLED: 'true',
     ...overrides,
   });
   await mongoose.connect(config.MONGODB_URI);

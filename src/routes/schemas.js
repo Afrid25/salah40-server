@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { isDate } from '../domain/dates.js';
 import { CONSENT_METHODS, LOCATIONS, PRAYERS } from '../domain/rules.js';
+import { MAX_PASSWORD, MIN_PASSWORD, USERNAME } from '../services/childLogins.js';
 
 const id = z.string().regex(/^[0-9a-f]{24}$/i);
 const date = z.string().refine(isDate);
 const name = z.string().trim().min(1).max(100);
 const reason = z.string().trim().min(3).max(500);
+const password = z.string().min(MIN_PASSWORD).max(MAX_PASSWORD);
 const prayer = z.enum(PRAYERS);
 const placed = { location: z.enum(LOCATIONS), congregation: z.boolean() };
 
@@ -19,6 +21,9 @@ export const schemas = {
     z.strictObject({ status: z.literal('WITHDRAWN'), reason }),
   ]),
   publicName: z.strictObject({ publicName: z.string().trim().min(1).max(30).nullable() }),
+  // Without the tick, the service answers CONSENT_REQUIRED, which says more than INVALID_INPUT.
+  childLogin: z.strictObject({ username: z.string().trim().toLowerCase().regex(USERNAME), password, consent: z.boolean().default(false) }),
+  childPassword: z.strictObject({ password }),
   rename: z.strictObject({ displayName: name }),
   language: z.strictObject({ language: z.enum(['bn', 'en']) }),
   mentor: z.strictObject({ email: z.email().max(200), name }),

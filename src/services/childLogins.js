@@ -9,9 +9,9 @@ import { clearLock } from './lockout.js';
 import { enrollmentInScope } from './participants.js';
 
 const DUPLICATE_KEY = 11000;
-const MIN_PASSWORD = 8;
-const MAX_PASSWORD = 128;
-const USERNAME = /^[a-z0-9_.]{3,30}$/; // what BetterAuth's username plugin accepts
+export const MIN_PASSWORD = 8;
+export const MAX_PASSWORD = 128;
+export const USERNAME = /^[a-z0-9_.]{3,30}$/; // what BetterAuth's username plugin accepts
 
 const simplify = (text) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
@@ -34,6 +34,13 @@ const refuseTaken = (error) => {
   if (error.code === DUPLICATE_KEY && !(error instanceof AppError)) throw conflict('USERNAME_TAKEN');
   throw error;
 };
+
+/** The child's username, or null while they have no login. */
+export async function childUsername(mentor, enrollmentId) {
+  const { userId } = await childOf(mentor, enrollmentId);
+  const user = userId && await User.findById(userId);
+  return user?.username ?? null;
+}
 
 /** Creates the login and records the guardian's consent, all or nothing. */
 export async function createChildLogin(mentor, enrollmentId, { username, password, consent }, config) {

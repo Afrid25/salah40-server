@@ -4,6 +4,7 @@ import { allow, body, idParam } from '../middleware/index.js';
 import { cycleState, isDate, todayIn } from '../domain/dates.js';
 import { badRequest, notFound, unprocessable } from '../errors.js';
 import { createParticipant, enrollmentInScope, rename } from '../services/participants.js';
+import { childUsername, createChildLogin, resetChildPassword } from '../services/childLogins.js';
 import { completeQaza, review, reviewQaza, submit } from '../services/attendance.js';
 import { progressOf, publicEntries, rankCycle, syncMilestones, topThree } from '../services/progress.js';
 import { audit } from '../services/audit.js';
@@ -110,6 +111,19 @@ function enrollmentRoutes(r, config) {
   });
 }
 
+/** A child's username and password, kept by the mentor they have now. No answer ever holds a password. */
+function childLoginRoutes(r, config) {
+  const mentor = allow('MENTOR');
+  r.get('/enrollments/:id/login', mentor, async (req, res) => ok(res, { username: await childUsername(req.user, req.params.id) }));
+  r.post('/enrollments/:id/login', mentor, body(schemas.childLogin), async (req, res) => {
+    ok(res, await createChildLogin(req.user, req.params.id, req.body, config));
+  });
+  r.post('/enrollments/:id/login/password', mentor, body(schemas.childPassword), async (req, res) => {
+    await resetChildPassword(req.user, req.params.id, req.body.password);
+    ok(res);
+  });
+}
+
 function requestRoutes(r, config) {
   r.get('/requests', allow('MENTOR'), async (req, res) => {
     const { limit, skip } = paging(req.query);
@@ -150,6 +164,7 @@ export function campaignRoutes(config) {
   r.param('qazaId', idParam);
   cycleRoutes(r, config);
   enrollmentRoutes(r, config);
+  childLoginRoutes(r, config);
   requestRoutes(r, config);
   trackerRoutes(r, config);
   return r;
