@@ -1,0 +1,216 @@
+import mongoose from 'mongoose';
+import { CONSENT_METHODS, LOCATIONS, PRAYERS } from '../domain/rules.js';
+
+const { Schema, model } = mongoose;
+const id = (ref) => ({ type: Schema.Types.ObjectId, ref });
+const req = (type, extra) => ({ type, required: true, ...extra });
+const oneOf = (values, extra) => ({ type: String, enum: values, ...extra });
+const make = (name, fields, indexes = []) => {
+  const schema = new Schema(fields, { timestamps: true });
+  for (const [keys, options] of indexes) schema.index(keys, options);
+  return model(name, schema);
+};
+
+// --- People
+export const User = make('User', {
+  role: req(String, { enum: ['ADMIN', 'MENTOR', 'PARTICIPANT', 'TRACKER'] }),
+  loginId: req(String), // lower-case email, or participant code
+  name: req(String),
+  passwordHash: String,
+  status: oneOf(['INVITED', 'ACTIVE', 'SUSPENDED'], { default: 'INVITED' }),
+  emailVerifiedAt: Date,
+  language: oneOf(['bn', 'en'], { default: 'bn' }),
+  totpSecret: String, // encrypted
+  totpEnabled: { type: Boolean, default: false },
+  lastTotpStep: { type: Number, default: 0 },
+  recoveryHashes: [String],
+  failedLogins: { type: Number, default: 0 },
+  lockedUntil: Date,
+  participantId: id('Participant'),
+  birthDate: String,
+}, [[{ loginId: 1, role: 1 }, { unique: true }]]); // one email may hold separate accounts, each with its own role
+
+/** Who the Admin allows to be a mentor. Separate from User.emailVerifiedAt: a mentor needs both. */
+export const MentorAuthorization = make('MentorAuthorization', {
+  userId: { ...id('User'), required: true, unique: true },
+  email: req(String, { unique: true }),
+  status: req(String, { enum: ['AUTHORIZED', 'SUSPENDED', 'REVOKED'] }),
+  authorizedBy: id('User'),
+  authorizedAt: Date,
+  inviteExpiresAt: Date,
+});
+
+export const Session = make('Session', {
+  userId: { ...id('User'), required: true, index: true },
+  tokenHash: req(String, { unique: true }),
+  csrf: req(String),
+  mfa: { type: Boolean, default: false },
+  recovering: { type: Boolean, default: false }, // may replace the authenticator, and nothing else
+  pendingTotpSecret: String, // encrypted; becomes the user's only once proven
+  expiresAt: req(Date, { expires: 0 }),
+});
+
+export const OneTimeCode = make('OneTimeCode', {
+  purpose: req(String, { enum: ['INVITE', 'ACTIVATE', 'PASSWORD_RESET', 'MFA_RECOVERY'] }),
+  userId: id('User'),
+  participantId: id('Participant'),
+  codeHash: req(String),
+  attempts: { type: Number, default: 0 },
+  usedAt: Date,
+  expiresAt: req(Date, { expires: 0 }),
+}, [[{ codeHash: 1 }]]);
+
+export const Participant = make('Participant', {
+  code: req(String, { unique: true }),
+  displayName: req(String),
+  birthDate: req(String),
+  // Shown to other participants. The code above is a login name, so it never is.
+  publicCode: req(String, { unique: true }),
+  publicName: String, // a nickname the Admin approved
+  consentStatus: oneOf(['NONE', 'GRANTED', 'WITHDRAWN'], { default: 'NONE' }),
+  createdBy: id('User'),
+  userId: id('User'),
+  archivedAt: Date,
+}, [[{ userId: 1 }, { unique: true, partialFilterExpression: { userId: { $type: 'objectId' } } }], [{ displayName: 1, birthDate: 1 }]]);
+
+/** Every consent decision, in order; never edited. Holds nothing about the guardian. */
+export const ConsentRecord = make('ConsentRecord', {
+  participantId: { ...id('Participant'), required: true },
+  status: req(String, { enum: ['GRANTED', 'WITHDRAWN'] }),
+  method: oneOf(CONSENT_METHODS),
+  consentDate: String, // the date on the form
+  reason: String,
+  recordedBy: { ...id('User'), required: true },
+}, [[{ participantId: 1, createdAt: 1 }]]);
+
+// --- Campaign
+export const Series = make('Series', {
+  name: req(String),
+  timeZone: req(String),
+  pauseNext: { type: Boolean, default: false },
+});
+
+export const Cycle = make('Cycle', {
+  seriesId: { ...id('Series'), required: true },
+  number: req(Number),
+  startDate: req(String),
+  endDate: req(String),
+  awards: [{ _id: false, rank: Number, title: String }],
+  finalizedAt: Date,
+}, [[{ seriesId: 1, number: 1 }, { unique: true }]]);
+
+export const Enrollment = make('Enrollment', {
+  participantId: { ...id('Participant'), required: true },
+  cycleId: { ...id('Cycle'), required: true },
+  mentorId: { ...id('User'), required: true },
+  enrolledOn: req(String),
+  // Every attendance write bumps this and finalizing sets closedAt, so the two always conflict.
+  writes: { type: Number, default: 0 },
+  closedAt: Date,
+}, [[{ participantId: 1, cycleId: 1 }, { unique: true }], [{ mentorId: 1, cycleId: 1 }], [{ cycleId: 1 }]]);
+
+// --- Attendance: original submissions are never edited, only their status
+const slot = { enrollmentId: { ...id('Enrollment'), required: true }, prayer: req(String, { enum: PRAYERS }) };
+
+export const AttendanceRequest = make('AttendanceRequest', {
+  ...slot,
+  date: req(String),
+  kind: req(String, { enum: ['ON_TIME', 'QAZA'] }),
+  location: oneOf([...LOCATIONS, null]),
+  congregation: Boolean,
+  source: req(String, { enum: ['PARTICIPANT', 'MENTOR'] }),
+  submittedBy: { ...id('User'), required: true },
+  submittedOn: req(String),
+  late: req(Boolean),
+  requestKey: req(String),
+  status: req(String, { enum: ['PENDING', 'ACCEPTED', 'REJECTED'] }),
+  reviewedBy: id('User'),
+  reason: String,
+}, [
+  [{ enrollmentId: 1, date: 1, prayer: 1 }, { unique: true, partialFilterExpression: { status: 'PENDING' } }],
+  [{ submittedBy: 1, requestKey: 1 }, { unique: true }],
+  [{ status: 1, enrollmentId: 1 }],
+]);
+
+export const PrayerRecord = make('PrayerRecord', {
+  ...slot,
+  date: req(String),
+  kind: req(String, { enum: ['ON_TIME', 'QAZA'] }),
+  location: oneOf([...LOCATIONS, null]),
+  congregation: Boolean,
+  verification: req(String, { enum: ['VERIFIED', 'VOIDED'] }),
+  source: req(String),
+  submittedBy: id('User'),
+  verifiedBy: id('User'),
+  submittedOn: req(String),
+  late: req(Boolean),
+  requestId: id('AttendanceRequest'),
+  history: [Schema.Types.Mixed],
+}, [[{ enrollmentId: 1, date: 1, prayer: 1 }, { unique: true }]]);
+
+export const QazaRecord = make('QazaRecord', {
+  ...slot,
+  originalDate: req(String),
+  status: req(String, { enum: ['DUE', 'COMPLETION_PENDING', 'COMPLETED', 'VOIDED'] }),
+  completedOn: String,
+  submittedOn: String,
+  submittedBy: id('User'),
+  verifiedBy: id('User'),
+}, [[{ enrollmentId: 1, originalDate: 1, prayer: 1 }, { unique: true }]]);
+
+export const Milestone = make('Milestone', {
+  enrollmentId: { ...id('Enrollment'), required: true },
+  firstDate: req(String),
+  lastDate: req(String),
+  runLength: req(Number),
+  status: oneOf(['EARNED', 'REVOKED'], { default: 'EARNED' }),
+  shownAt: Date,
+}, [[{ enrollmentId: 1, firstDate: 1 }, { unique: true }]]);
+
+export const Review = make('Review', {
+  recordId: { ...id('PrayerRecord'), required: true },
+  cycleId: { ...id('Cycle'), required: true },
+  kind: req(String, { enum: ['SPOT_CHECK', 'FLAG'] }),
+  status: oneOf(['OPEN', 'DECIDED'], { default: 'OPEN' }),
+  flagReason: String,
+  outcome: oneOf(['UPHELD', 'UNCLEAR', 'WRONG']),
+  decisionReason: String,
+  decidedBy: id('User'),
+}, [[{ cycleId: 1, status: 1 }]]);
+
+// --- Results
+export const RankingSnapshot = make('RankingSnapshot', {
+  cycleId: { ...id('Cycle'), required: true, unique: true },
+  rulesVersion: req(Number),
+  entries: [Schema.Types.Mixed],
+});
+
+// --- Personal trackers: deliberately unconnected to any campaign collection
+export const PersonalPrayer = make('PersonalPrayer', {
+  userId: { ...id('User'), required: true },
+  date: req(String),
+  prayer: req(String, { enum: PRAYERS }),
+  location: req(String, { enum: LOCATIONS }),
+  congregation: req(Boolean),
+}, [[{ userId: 1, date: 1, prayer: 1 }, { unique: true }]]);
+
+// --- Safety
+export const DeletionRequest = make('DeletionRequest', {
+  adminId: { ...id('User'), required: true },
+  targetType: req(String, { enum: ['PARTICIPANT'] }),
+  targetId: req(Schema.Types.ObjectId),
+  targetVersion: req(Date),
+  state: oneOf(['PREVIEWED', 'ACKNOWLEDGED', 'EXECUTED'], { default: 'PREVIEWED' }),
+  expiresAt: req(Date),
+});
+
+export const AuditLog = make('AuditLog', {
+  actorId: id('User'),
+  actorRole: String,
+  action: req(String),
+  outcome: oneOf(['OK', 'REFUSED'], { default: 'OK' }),
+  cycleId: id('Cycle'),
+  targetId: String,
+  reason: String,
+  details: Schema.Types.Mixed, // codes and IDs only; never names, emails or secrets
+}, [[{ createdAt: -1 }], [{ targetId: 1, createdAt: -1 }]]);
