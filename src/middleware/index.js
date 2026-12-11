@@ -1,12 +1,11 @@
 import { rateLimit } from 'express-rate-limit';
+import { fromNodeHeaders } from 'better-auth/node';
 import mongoose from 'mongoose';
-import { Session, User } from '../models/index.js';
-import { sha256 } from '../crypto.js';
+import { User } from '../models/index.js';
 import { AppError, badRequest, forbidden, notFound, unauthorized } from '../errors.js';
-import { mayUse, mfaState } from '../services/auth.js';
+import { mayUse } from '../services/access.js';
 import { audit } from '../services/audit.js';
 
-export const COOKIE = 's40_session';
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export const limiter = (limit, windowMs) => rateLimit({
@@ -14,30 +13,28 @@ export const limiter = (limit, windowMs) => rateLimit({
   handler: (_req, _res, next) => next(new AppError(429, 'TOO_MANY_REQUESTS')),
 });
 
-export async function loadSession(req, _res, next) {
-  const token = req.cookies[COOKIE];
-  if (!token) return next();
-  const session = await Session.findOne({ tokenHash: sha256(token), expiresAt: { $gt: new Date() } });
-  const user = session && await User.findById(session.userId);
-  if (user && await mayUse(user)) Object.assign(req, { session, user });
+/** Every change must come from the app's own page, so another site cannot act for someone. */
+export const sameOrigin = (origin) => (req, _res, next) => {
+  if (!SAFE.has(req.method) && req.get('origin') !== origin) throw forbidden('ORIGIN');
   next();
-}
+};
 
-/** Cookie-authenticated changes must carry the session's CSRF token. */
-export function csrf(req, _res, next) {
-  if (!SAFE.has(req.method) && req.session && req.get('x-csrf-token') !== req.session.csrf) throw forbidden('CSRF');
+/** Who is asking, checked against the database every time so that revoking works at once. */
+export const loadSession = (auth) => async (req, _res, next) => {
+  const found = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+  const user = found && await User.findById(found.user.id);
+  if (user && await mayUse(user, found.session)) req.user = user;
   next();
-}
+};
 
 export function signedIn(req, _res, next) {
   if (!req.user) throw unauthorized();
   next();
 }
 
-/** Role check for a route. Any required second factor must be complete. */
+/** Role check for a route. */
 export const allow = (...roles) => async (req, _res, next) => {
   if (!req.user) throw unauthorized();
-  if (mfaState(req.user, req.session) !== 'DONE') throw forbidden('MFA_REQUIRED');
   if (!roles.includes(req.user.role)) {
     await audit(req.user, 'ACCESS_REFUSED', { outcome: 'REFUSED', details: { method: req.method, route: req.route?.path } });
     throw forbidden();

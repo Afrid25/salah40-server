@@ -20,7 +20,6 @@ const schema = z.object({
   TRACKER_REGISTRATION_ENABLED: flag,
 }).superRefine((c, ctx) => {
   if (c.NODE_ENV !== 'production') return;
-  if (!c.SMTP_URL) ctx.addIssue({ code: 'custom', path: ['SMTP_URL'], message: 'required in production' });
   if (!c.APP_ORIGIN.startsWith('https://')) ctx.addIssue({ code: 'custom', path: ['APP_ORIGIN'], message: 'must be https in production' });
 });
 

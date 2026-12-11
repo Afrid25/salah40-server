@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { AttendanceRequest, AuditLog, Cycle, Enrollment, Milestone, OneTimeCode, Participant, PersonalPrayer, PrayerRecord, QazaRecord, Review, Series, User } from '../src/models/index.js';
+import { AttendanceRequest, AuditLog, Cycle, Enrollment, Milestone, Participant, PrayerRecord, QazaRecord, Review, Series, Session, User } from '../src/models/index.js';
 import { PRAYERS } from '../src/domain/rules.js';
 import { addDays, cycleEnd, diffDays } from '../src/domain/dates.js';
 import { rollCycles } from '../src/services/cycles.js';
 import { privateCsv } from '../src/services/results.js';
 import { loadConfig } from '../src/config.js';
-import { AUTH_ENV, Client, entry, makeCycle, makeParticipant, makeUser, PASSWORD, qazaEntry, signIn, startWorld, today, totpCode } from './helpers.js';
+import { AUTH_ENV, Client, entry, makeCycle, makeParticipant, makeUser, qazaEntry, startWorld, today } from './helpers.js';
 
 let w; let admin; let mentor; let other; let cycle; let child;
 before(async () => { w = await startWorld(); });
 after(() => w.stop());
 beforeEach(async () => {
   await w.reset();
-  admin = await makeUser(w.url, 'ADMIN', { totpEnabled: true });
-  mentor = await makeUser(w.url, 'MENTOR', { totpEnabled: true });
-  other = await makeUser(w.url, 'MENTOR', { totpEnabled: true });
+  admin = await makeUser(w.url, 'ADMIN');
+  mentor = await makeUser(w.url, 'MENTOR');
+  other = await makeUser(w.url, 'MENTOR');
   cycle = await makeCycle();
   child = await makeParticipant(w.url, mentor, cycle);
 });
@@ -27,8 +27,6 @@ const expect = (res, status, code) => {
   if (code) assert.equal(res.code, code);
   return res;
 };
-const CONSENT = { status: 'GRANTED', method: 'PAPER_FORM', consentDate: today(), verified: true };
-const consent = (id, data = CONSENT) => admin.api.post(`/admin/participants/${id}/consent`, data);
 const record = (c, date, prayer, extra = {}) => PrayerRecord.create({
   enrollmentId: c.enrollment._id, date, prayer, kind: 'ON_TIME', location: 'MOSQUE', congregation: true, verification: 'VERIFIED',
   source: 'MENTOR', submittedBy: mentor.user._id, verifiedBy: mentor.user._id, submittedOn: date, late: false, ...extra,
@@ -40,105 +38,67 @@ describe('configuration', () => {
     const c = loadConfig(good);
     assert.deepEqual([c.MINOR_REGISTRATION_ENABLED, c.TRACKER_REGISTRATION_ENABLED], [false, false]);
   });
-  test('production needs email and https', () => {
-    assert.throws(() => loadConfig({ ...good, NODE_ENV: 'production' }), /SMTP_URL/);
-    assert.throws(() => loadConfig({ ...good, NODE_ENV: 'production', SMTP_URL: 'smtp://x', APP_ORIGIN: 'http://a.example' }), /https/);
+  test('production needs https, but no email service', () => {
+    assert.ok(loadConfig({ ...good, NODE_ENV: 'production' }));
+    assert.throws(() => loadConfig({ ...good, NODE_ENV: 'production', APP_ORIGIN: 'http://a.example' }), /https/);
   });
 });
 
 describe('sign-in and security', () => {
-  test('sign-in works, with an HTTP-only strict cookie', async () => {
-    const res = expect(await new Client(w.url).post('/legacy-auth/login', { accountType: 'USER', loginId: child.user.loginId, password: PASSWORD }), 200);
+  test('a child signs in, with an HTTP-only lax cookie', async () => {
+    const c = new Client(w.url);
+    const res = expect(await c.childSignIn(child.user.username), 200);
     assert.match(res.cookie, /HttpOnly/);
-    assert.match(res.cookie, /SameSite=Strict/);
+    assert.match(res.cookie, /SameSite=Lax/);
+    assert.deepEqual((await c.get('/me')).data, { id: child.user.id, name: child.user.name, role: 'PARTICIPANT', language: 'bn' });
   });
   test('the same error for unknown users and wrong passwords', async () => {
-    const c = new Client(w.url);
-    expect(await c.post('/legacy-auth/login', { accountType: 'USER', loginId: 'nobody@example.com', password: 'x' }), 401, 'SIGN_IN_FAILED');
-    expect(await c.post('/legacy-auth/login', { accountType: 'USER', loginId: child.user.loginId, password: 'x' }), 401, 'SIGN_IN_FAILED');
+    const replies = [await new Client(w.url).childSignIn('nobody'), await new Client(w.url).childSignIn(child.user.username, 'wrong')];
+    assert.deepEqual(replies.map((r) => r.status), [401, 401]);
+    assert.equal(replies[0].text, replies[1].text);
   });
-  test('five failures lock the account', async () => {
-    const c = new Client(w.url);
-    for (let i = 0; i < 5; i += 1) await c.post('/legacy-auth/login', { accountType: 'USER', loginId: child.user.loginId, password: 'x' });
-    expect(await c.post('/legacy-auth/login', { accountType: 'USER', loginId: child.user.loginId, password: PASSWORD }), 401);
+  test('a hidden email cannot be used instead of the username', async () => {
+    expect(await new Client(w.url).post('/auth/sign-in/email', { email: child.user.email, password: 'x' }), 404);
+    expect(await new Client(w.url).childSignIn(child.user.email), 422);
   });
-  test('changes without the CSRF token are refused', async () => {
-    expect(await new Client(w.url, child.api.token).post(`${at()}/attendance`, entry()), 403, 'CSRF');
-  });
-  test('login is rate limited', async () => {
-    const c = new Client(await w.with({ AUTH_RATE_LIMIT: 3 }));
-    for (let i = 0; i < 3; i += 1) await c.post('/legacy-auth/login', { accountType: 'USER', loginId: 'a', password: 'b' });
-    expect(await c.post('/legacy-auth/login', { accountType: 'USER', loginId: 'a', password: 'b' }), 429);
+  test('a change from any other page is refused', async () => {
+    for (const origin of ['https://evil.example', 'null', 'http://localhost:3000.evil.example', '']) {
+      expect(await mentor.api.call('POST', `${at()}/attendance`, entry(), { origin }), 403, 'ORIGIN');
+      expect(await mentor.api.call('PATCH', '/me/language', { language: 'en' }, { origin }), 403, 'ORIGIN');
+      expect(await admin.api.call('PUT', `/admin/participants/${child.participant.id}/public-name`, { publicName: 'X' }, { origin }), 403, 'ORIGIN');
+      expect(await new Client(w.url).call('POST', '/auth/sign-in/username', { username: 'a', password: 'b' }, { origin }), 403, 'ORIGIN');
+    }
+    assert.equal(await PrayerRecord.countDocuments(), 0);
+    expect(await mentor.api.call('GET', '/me', undefined, { origin: 'https://evil.example' }), 200); // reading changes nothing
   });
   test('query operators in input are refused', async () => {
-    expect(await new Client(w.url).post('/legacy-auth/login', { accountType: 'USER', loginId: { $ne: null }, password: 'x' }), 400);
-  });
-  test('staff cannot act before the second factor; children need none', async () => {
-    const half = await signIn(w.url, admin.user, false);
-    expect(await half.get('/admin/mentors'), 403, 'MFA_REQUIRED');
-    expect(await half.post('/legacy-auth/mfa/setup'), 403);
-    expect(await (await signIn(w.url, child.user, false)).get('/cycles'), 200);
-  });
-  test('setting up the second factor; each code works once', async () => {
-    const fresh = await makeUser(w.url, 'MENTOR');
-    const c = await signIn(w.url, fresh.user, false);
-    const { secret } = expect(await c.post('/legacy-auth/mfa/setup'), 200).data;
-    const code = totpCode(secret);
-    const old = c.token;
-    const { recoveryCodes } = expect(await c.post('/legacy-auth/mfa/enable', { code }), 200).data;
-    expect(await c.get('/cycles'), 200);
-    expect(await new Client(w.url, old).get('/cycles'), 401);
-    const again = await signIn(w.url, fresh.user, false);
-    expect(await again.post('/legacy-auth/mfa/verify', { code }), 401, 'INVALID_CODE');
-    expect(await again.post('/legacy-auth/mfa/verify', { code: recoveryCodes[0] }), 200);
-    const third = await signIn(w.url, fresh.user, false);
-    expect(await third.post('/legacy-auth/mfa/verify', { code: recoveryCodes[0] }), 401);
-    const saved = await User.findById(fresh.user._id);
-    assert.ok(!saved.totpSecret.includes(secret) && !saved.recoveryHashes.includes(recoveryCodes[1]));
+    expect(await new Client(w.url).post('/auth/sign-in/username', { username: { $ne: null }, password: 'x' }), 400);
   });
   test('signing out ends the session', async () => {
-    const { token } = child.api;
-    expect(await child.api.post('/legacy-auth/logout'), 200);
-    expect(await new Client(w.url, token).get('/cycles'), 401);
+    const { cookie } = child.api;
+    expect(await child.api.post('/auth/sign-out'), 200);
+    expect(await new Client(w.url, cookie).get('/cycles'), 401);
+    assert.equal(await Session.countDocuments({ userId: child.user._id }), 0);
   });
-});
-
-describe('mentor authorization', () => {
-  const invite = async () => {
-    expect(await admin.api.post('/admin/mentors', { email: 'New@Example.com', name: 'New' }), 200);
-    return w.mail.at(-1).text.match(/#(\S+)/)[1];
-  };
-  test('login works only after email verification, and the link works once', async () => {
-    const token = await invite();
-    const c = new Client(w.url);
-    expect(await c.post('/legacy-auth/login', { accountType: 'MENTOR', loginId: 'new@example.com', password: PASSWORD }), 401);
-    expect(await c.post('/legacy-auth/accept-invite', { token: 'x'.repeat(43), password: PASSWORD }), 401);
-    const me = expect(await c.post('/legacy-auth/accept-invite', { token, password: PASSWORD }), 200).data;
-    assert.deepEqual([me.role, me.mfa], ['MENTOR', 'SETUP']);
-    expect(await new Client(w.url).post('/legacy-auth/accept-invite', { token, password: PASSWORD }), 401);
-    assert.ok((await User.findOne({ loginId: 'new@example.com' })).emailVerifiedAt);
+  test('a forged or expired session is nobody', async () => {
+    const forged = new Client(w.url, child.api.cookie.replace(/.{6}$/, 'AAAAAA'));
+    assert.equal((await forged.get('/me')).data, null);
+    await Session.updateMany({ userId: child.user._id }, { expiresAt: new Date(0) });
+    assert.equal((await child.api.get('/me')).data, null);
   });
-  test('an expired link fails', async () => {
-    const token = await invite();
-    await OneTimeCode.updateMany({}, { expiresAt: new Date(0) });
-    expect(await new Client(w.url).post('/legacy-auth/accept-invite', { token, password: PASSWORD }), 401);
+  test('a suspended user is refused on the next request', async () => {
+    for (const p of [admin, child]) {
+      await User.updateOne({ _id: p.user._id }, { status: 'SUSPENDED' });
+      expect(await p.api.get('/cycles'), 401);
+    }
+  });
+  test('the old sign-in routes are gone', async () => {
+    for (const path of ['login', 'accept-invite', 'activate', 'register-tracker', 'mfa/setup', 'password/forgot', 'mfa/recover']) expect(await new Client(w.url).post(`/legacy-auth/${path}`), 404);
   });
   test('nobody else can authorize a mentor', async () => {
     for (const p of [mentor, child]) expect(await p.api.post('/admin/mentors', { email: 'x@example.com', name: 'X' }), 403);
     expect(await new Client(w.url).post('/admin/mentors', { email: 'x@example.com', name: 'X' }), 401);
     assert.ok(await AuditLog.exists({ action: 'ACCESS_REFUSED' }));
-  });
-  test('an email cannot be authorized twice', async () => {
-    await invite();
-    expect(await admin.api.post('/admin/mentors', { email: 'new@example.com', name: 'Again' }), 409);
-  });
-  test('suspending ends access at once, including a pending invitation', async () => {
-    expect(await admin.api.post(`/admin/mentors/${mentor.user.id}/suspend`, { suspended: true }), 200);
-    expect(await mentor.api.get('/cycles'), 401);
-    const token = await invite();
-    const invited = await User.findOne({ loginId: 'new@example.com' });
-    await admin.api.post(`/admin/mentors/${invited.id}/suspend`, { suspended: true });
-    expect(await new Client(w.url).post('/legacy-auth/accept-invite', { token, password: PASSWORD }), 401);
   });
 });
 
@@ -153,7 +113,7 @@ describe('eligibility and accounts', () => {
     assert.ok((await Enrollment.findById(data.enrollmentId)).mentorId.equals(mentor.user._id));
   });
   test('registration of minors stays closed until switched on', async () => {
-    const c = new Client(await w.with({ MINOR_REGISTRATION_ENABLED: false }), mentor.api.token, mentor.api.csrf);
+    const c = new Client(await w.with({ MINOR_REGISTRATION_ENABLED: false }), mentor.api.cookie);
     expect(await c.post('/participants', { displayName: 'A', birthDate: born(10), cycleId: cycle.id }), 422, 'MINOR_REGISTRATION_DISABLED');
   });
   test('Admin is warned of a duplicate; a mentor learns nothing', async () => {
@@ -161,51 +121,6 @@ describe('eligibility and accounts', () => {
     expect(await create(admin, born(10), { mentorId: mentor.user.id }), 409, 'POSSIBLE_DUPLICATE');
     expect(await create(other, born(10)), 200);
     assert.ok(await AuditLog.exists({ action: 'POSSIBLE_DUPLICATE' }));
-  });
-
-  test('activation keeps the same profile and history', async () => {
-    const { data } = await create(mentor, born(10));
-    await consent(data.id);
-    await mentor.api.post(`/enrollments/${data.enrollmentId}/attendance`, entry());
-    expect(await mentor.api.post(`/admin/participants/${data.id}/code`), 403);
-    const { code } = expect(await admin.api.post(`/admin/participants/${data.id}/code`), 200).data;
-    const c = new Client(w.url);
-    expect(await c.post('/legacy-auth/activate', { participantCode: data.code, code, password: PASSWORD }), 200);
-    expect(await new Client(w.url).post('/legacy-auth/activate', { participantCode: data.code, code, password: PASSWORD }), 401);
-    const list = (await c.get('/enrollments')).data;
-    assert.deepEqual(list.map((e) => e._id), [data.enrollmentId]);
-    assert.equal((await c.get(`/enrollments/${data.enrollmentId}/progress`)).data.counts.total, 1);
-    assert.equal(await Participant.countDocuments({ code: data.code }), 1);
-    const reset = (await admin.api.post(`/admin/participants/${data.id}/code`)).data.code;
-    expect(await new Client(w.url).post('/legacy-auth/activate', { participantCode: data.code, code: reset, password: 'another pass' }), 200);
-    assert.equal(await User.countDocuments({ participantId: data.id }), 1);
-    expect(await c.get('/cycles'), 401);
-  });
-  test('activation stops after five wrong guesses', async () => {
-    const { data } = await create(mentor, born(10));
-    await consent(data.id);
-    const { code } = (await admin.api.post(`/admin/participants/${data.id}/code`)).data;
-    const c = new Client(w.url);
-    for (let i = 0; i < 5; i += 1) await c.post('/legacy-auth/activate', { participantCode: data.code, code: 'WRONGCODE', password: PASSWORD });
-    expect(await c.post('/legacy-auth/activate', { participantCode: data.code, code, password: PASSWORD }), 401);
-  });
-
-  test('personal trackers are separate from the campaign', async () => {
-    const c = new Client(w.url);
-    const me = expect(await c.post('/legacy-auth/register-tracker', { email: 't@example.com', name: 'T', birthDate: addDays(today(), -365 * 17), password: PASSWORD }), 200).data;
-    assert.equal(me.mfa, 'DONE');
-    expect(await c.put('/tracker/prayers', { date: today(), prayer: 'FAJR', location: 'MOSQUE', congregation: true }), 200);
-    expect(await c.put('/tracker/prayers', { date: today(), prayer: 'FAJR', location: 'HOME', congregation: false }), 200);
-    expect(await c.put('/tracker/prayers', { date: today(), prayer: 'ASR', location: 'HOME', congregation: true }), 400);
-    assert.deepEqual((await c.get('/tracker/prayers')).data.counts, { mosque: 0, home: 1, total: 1 });
-    for (const path of ['/cycles', '/enrollments', `/cycles/${cycle.id}/top`]) expect(await c.get(path), 403);
-    assert.equal(await PersonalPrayer.countDocuments(), 1);
-    assert.equal(await PrayerRecord.countDocuments(), 0);
-  });
-  test('adult trackers need a second factor; children cannot register as one', async () => {
-    const reg = (years) => new Client(w.url).post('/legacy-auth/register-tracker', { email: `a${years}@example.com`, name: 'A', birthDate: addDays(today(), -366 * years), password: PASSWORD });
-    assert.equal(expect(await reg(30), 200).data.mfa, 'SETUP');
-    expect(await reg(12), 422, 'NOT_ELIGIBLE');
   });
 });
 
@@ -462,7 +377,7 @@ describe('deletion', () => {
   test('only an Admin, and only the one who started it', async () => {
     expect(await mentor.api.post(`/admin/participants/${child.participant.id}/deletion`), 403);
     const id = await open();
-    const second = await makeUser(w.url, 'ADMIN', { totpEnabled: true });
+    const second = await makeUser(w.url, 'ADMIN');
     expect(await second.api.post(`/admin/deletions/${id}/acknowledge`), 409);
   });
   test('a change since the preview stops it', async () => {
@@ -475,7 +390,8 @@ describe('deletion', () => {
 
 test('the audit log holds no names, emails or passwords', async () => {
   await admin.api.post('/admin/mentors', { email: 'secret@example.com', name: 'SecretName' });
-  await new Client(w.url).post('/legacy-auth/login', { accountType: 'USER', loginId: child.user.loginId, password: 'SecretPass' });
+  for (let i = 0; i < 5; i += 1) await new Client(w.url).childSignIn(child.user.username, 'SecretPass');
+  assert.ok(await AuditLog.exists({ action: 'SIGN_IN_LOCKED' }));
   const log = JSON.stringify(expect(await admin.api.get('/admin/audit'), 200).data);
   assert.doesNotMatch(log, /secret/i);
   expect(await mentor.api.get('/admin/audit'), 403);

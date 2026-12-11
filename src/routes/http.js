@@ -1,11 +1,4 @@
-import { COOKIE } from '../middleware/index.js';
-
 export const ok = (res, data = null, meta) => res.json({ success: true, data, error: null, ...(meta && { meta }) });
-
-export function setSessionCookie(res, token, config) {
-  res.cookie(COOKIE, token, { httpOnly: true, secure: config.NODE_ENV === 'production', sameSite: 'strict', path: '/', maxAge: 14 * 86_400_000 });
-}
-export const clearSessionCookie = (res) => res.clearCookie(COOKIE, { path: '/' });
 
 const MAX_LIMIT = 100;
 export function paging(query) {

@@ -1,5 +1,6 @@
 // Creates an Admin and prints a one-time link for them to set their own password.
 // Usage: npm run create-admin -- email@example.com "Name"
+import 'dotenv/config';
 import mongoose from 'mongoose';
 import { loadConfig } from '../src/config.js';
 import '../src/models/index.js';

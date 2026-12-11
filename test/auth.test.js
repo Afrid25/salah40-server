@@ -1,4 +1,4 @@
-// BetterAuth is mounted at /api/auth; the app still signs people in through /api/legacy-auth.
+// BetterAuth, mounted at /api/auth.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import mongoose from 'mongoose';
@@ -45,7 +45,7 @@ describe('BetterAuth', () => {
   test('a role sent by the client changes nothing', async () => {
     const res = await signIn({ role: 'ADMIN' });
     const changed = await post('/update-user', { role: 'ADMIN' }, { cookie: res.cookie.split(';')[0] });
-    assert.equal(changed.status, 400);
+    assert.equal(changed.status, 404);
     assert.equal((await stored('user', { username: 'abdul_1' })).role, 'PARTICIPANT');
   });
 
@@ -55,6 +55,21 @@ describe('BetterAuth', () => {
     assert.equal(searchParams.get('prompt'), 'select_account');
     assert.equal(searchParams.get('redirect_uri'), `${ORIGIN}/api/auth/callback/google`);
     assert.equal((await post('/sign-in/social', { provider: 'google', idToken: { token: 'x' } })).status, 404);
+  });
+
+  test('the parts this app does not use do not exist', async () => {
+    const cookie = (await signIn()).cookie.split(';')[0];
+    for (const path of ['/update-user', '/change-password', '/link-social', '/unlink-account', '/change-email', '/delete-user', '/set-password', '/sign-up/email', '/sign-in/username/']) {
+      assert.equal((await post(path, {}, { cookie })).status, 404, path);
+    }
+    for (const path of ['/get-session', '/list-sessions', '/list-accounts']) assert.equal((await fetch(`${w.url}/auth${path}`, { headers: { cookie } })).status, 404, path);
+  });
+
+  test('cookies are Secure in production', async () => {
+    const { authCookies } = await createAuth({ ...w.config, APP_ORIGIN: 'https://salah40.example' }).$context;
+    const { name, attributes } = authCookies.sessionToken;
+    assert.match(name, /^__Secure-/);
+    assert.deepEqual([attributes.secure, attributes.httpOnly, attributes.sameSite], [true, true, 'lax']);
   });
 
   test('another site cannot use a session', async () => {

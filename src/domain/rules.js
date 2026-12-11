@@ -9,6 +9,11 @@ export const QAZA_GRACE_DAYS = 1;
 
 /** Ways consent may be recorded. A proposal until the owner approves the process (OQ-07). */
 export const CONSENT_METHODS = Object.freeze(['PAPER_FORM']);
+/** A mentor's tick when creating a child's login. Never accepted from the Admin's form. */
+export const MENTOR_CONSENT = 'MENTOR_CONFIRMED';
+
+/** Children have no email. This one only fills the field, and no mail server can ever own it. */
+export const CHILD_EMAIL_DOMAIN = '@child.salah40.invalid';
 
 /** Age policy lives here alone, so the owner can change it without restructuring. */
 export const AGE_POLICY = Object.freeze([

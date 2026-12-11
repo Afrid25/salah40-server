@@ -1,10 +1,10 @@
-import { ConsentRecord, Cycle, Enrollment, OneTimeCode, Participant, Session, User } from '../models/index.js';
+import { ConsentRecord, Cycle, Enrollment, Participant, Session, User } from '../models/index.js';
 import { accountTypeFor } from '../domain/rules.js';
 import { cycleState, todayIn } from '../domain/dates.js';
 import { conflict, notFound, unprocessable } from '../errors.js';
 import { readableCode } from '../crypto.js';
 import { audit, inTx } from './audit.js';
-import { mayUse } from './auth.js';
+import { mayUse } from './access.js';
 
 async function openCycle(cycleId, today) {
   const cycle = await Cycle.findById(cycleId);
@@ -77,7 +77,6 @@ export async function recordConsent(admin, participantId, input, config, now) {
     await ConsentRecord.create([{ participantId, status, method, consentDate, reason, recordedBy: admin._id }], { session });
     if (participant.userId) await User.updateOne({ _id: participant.userId }, { status: granted ? 'ACTIVE' : 'SUSPENDED' }, { session });
     if (!granted) {
-      await OneTimeCode.deleteMany({ participantId: participant._id }, { session });
       if (participant.userId) await Session.deleteMany({ userId: participant.userId }, { session });
       // Conflicts with any attendance being saved right now, so none slips in after withdrawal.
       await Enrollment.updateMany({ participantId: participant._id }, { $inc: { writes: 1 } }, { session });

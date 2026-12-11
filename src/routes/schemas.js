@@ -6,8 +6,6 @@ const id = z.string().regex(/^[0-9a-f]{24}$/i);
 const date = z.string().refine(isDate);
 const name = z.string().trim().min(1).max(100);
 const reason = z.string().trim().min(3).max(500);
-const longPassword = z.string().min(12).max(128);
-const childPassword = z.string().min(8).max(128);
 const prayer = z.enum(PRAYERS);
 const placed = { location: z.enum(LOCATIONS), congregation: z.boolean() };
 
@@ -16,15 +14,6 @@ const noHomeCongregation = (schema, exempt = () => false) =>
   schema.refine((v) => exempt(v) || v.location === 'MOSQUE' || !v.congregation, { path: ['congregation'] });
 
 export const schemas = {
-  login: z.strictObject({ accountType: z.enum(['USER', 'MENTOR', 'ADMIN']), loginId: z.string().min(1).max(200), password: z.string().min(1).max(128) }),
-  acceptInvite: z.strictObject({ token: z.string().min(20).max(100), password: longPassword }),
-  activate: z.strictObject({ participantCode: z.string().max(20), code: z.string().max(20), password: childPassword }),
-  registerTracker: z.strictObject({ email: z.email().max(200), name, birthDate: date, password: longPassword }),
-  code: z.strictObject({ code: z.string().min(6).max(20) }),
-  forgot: z.strictObject({ email: z.email().max(200) }),
-  mfaReplace: z.strictObject({ password: z.string().min(1).max(128), code: z.string().min(6).max(20) }),
-  mfaRecover: z.strictObject({ token: z.string().min(20).max(100), password: z.string().min(1).max(128) }),
-  approveRecovery: z.strictObject({ code: z.string().regex(/^\d{6}$/), reason, identityChecked: z.literal(true) }),
   consent: z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('GRANTED'), method: z.enum(CONSENT_METHODS), consentDate: date, verified: z.literal(true) }),
     z.strictObject({ status: z.literal('WITHDRAWN'), reason }),

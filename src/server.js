@@ -1,7 +1,7 @@
+import 'dotenv/config';
 import mongoose from 'mongoose';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
-import { createMailer } from './mailer.js';
 import { rollCycles } from './services/cycles.js';
 
 const config = loadConfig();
@@ -12,7 +12,7 @@ const roll = () => rollCycles().catch((error) => console.error('Cycle check fail
 await roll();
 const timer = setInterval(roll, 5 * 60_000);
 
-const server = createApp({ config, mailer: createMailer(config) })
+const server = createApp({ config })
   .listen(config.PORT, () => console.info(`Salah40 API on port ${config.PORT}`));
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

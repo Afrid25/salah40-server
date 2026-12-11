@@ -1,11 +1,10 @@
 import { Router } from 'express';
-import { AuditLog, ConsentRecord, Cycle, Enrollment, Participant, PrayerRecord, RankingSnapshot, Review, Series, User } from '../models/index.js';
-import { allow, body, idParam, limiter } from '../middleware/index.js';
+import { AuditLog, ConsentRecord, Cycle, Enrollment, Participant, PrayerRecord, RankingSnapshot, Review, Series } from '../models/index.js';
+import { allow, body, idParam } from '../middleware/index.js';
 import { cycleState, todayIn } from '../domain/dates.js';
 import { conflict, notFound, unprocessable } from '../errors.js';
 import { audit } from '../services/audit.js';
-import { approveMfaRecovery, issueActivationCode } from '../services/auth.js';
-import { authorizeMentor, changeAccess, listMentors, resendInvite } from '../services/mentors.js';
+import { authorizeMentor, changeAccess, listMentors } from '../services/mentors.js';
 import { createSeries, pauseNext, resume } from '../services/cycles.js';
 import { enrollExisting, reassign, recordConsent, setPublicName } from '../services/participants.js';
 import { correct } from '../services/attendance.js';
@@ -26,27 +25,15 @@ async function resultOf(cycle) {
   return (await RankingSnapshot.findOne({ cycleId: cycle._id }).lean() ?? await ensureSnapshot(cycle)).entries;
 }
 
-function mentorRoutes(r, admin, config, mailer) {
-  const sensitive = limiter(config.AUTH_RATE_LIMIT, 15 * 60_000);
-  const sendInvite = (user, token) => mailer.send({
-    to: user.loginId,
-    subject: 'Salah40 — আমন্ত্রণ / Invitation',
-    text: `অ্যাকাউন্ট চালু করতে এই লিংক খুলুন / Open this link to verify your email:\n${config.APP_ORIGIN}/accept-invite#${token}\n\n২৪ ঘণ্টা কার্যকর / Valid for 24 hours.`,
-  });
+function mentorRoutes(r, admin) {
   r.get('/mentors', admin, async (req, res) => {
     const { limit, page, skip } = paging(req.query);
     const { list, total } = await listMentors({ skip, limit });
     ok(res, list, { total, page, limit });
   });
   r.post('/mentors', admin, body(schemas.mentor), async (req, res) => {
-    const { user, token } = await authorizeMentor(req.user, req.body);
-    await sendInvite(user, token);
+    const user = await authorizeMentor(req.user, req.body);
     ok(res, { id: user.id });
-  });
-  r.post('/mentors/:id/invite', admin, async (req, res) => {
-    const { user, token } = await resendInvite(req.user, req.params.id);
-    await sendInvite(user, token);
-    ok(res);
   });
   r.post('/mentors/:id/revoke', admin, body(schemas.revoke), async (req, res) => {
     await changeAccess(req.user, req.params.id, 'REVOKE', req.body.reason);
@@ -60,16 +47,6 @@ function mentorRoutes(r, admin, config, mailer) {
       AuditLog.countDocuments(filter),
     ]);
     ok(res, list, { total, page, limit });
-  });
-  // Identity is checked in person; a fresh Admin code and the mentor's own email and password are needed too.
-  r.post('/mentors/:id/mfa-recovery', sensitive, admin, body(schemas.approveRecovery), async (req, res) => {
-    const mentor = await need(User, { _id: req.params.id, role: 'MENTOR' });
-    const token = await approveMfaRecovery(req.user, mentor, req.body, config.ENCRYPTION_KEY);
-    await mailer.send({
-      to: mentor.loginId, subject: 'Salah40 — অথেনটিকেটর / Authenticator',
-      text: `নতুন অথেনটিকেটর যোগ করতে এই লিংক খুলুন (২৪ ঘণ্টা কার্যকর)। আপনি না চাইলে অ্যাডমিনকে জানান।\nOpen this link to set up a new authenticator. Valid for 24 hours. If you did not ask, tell the Admin.\n${config.APP_ORIGIN}/recover#${token}`,
-    });
-    ok(res);
   });
   r.post('/mentors/:id/suspend', admin, body(schemas.suspend), async (req, res) => {
     await changeAccess(req.user, req.params.id, req.body.suspended ? 'SUSPEND' : 'RESTORE');
@@ -155,10 +132,6 @@ function oversightRoutes(r, admin) {
 }
 
 function participantRoutes(r, admin, config) {
-  r.post('/participants/:id/code', admin, async (req, res) => {
-    const participant = await need(Participant, { _id: req.params.id, archivedAt: null });
-    ok(res, { participantCode: participant.code, code: await issueActivationCode(req.user, participant) });
-  });
   r.get('/participants/:id/consent', admin, async (req, res) => ok(res, await ConsentRecord.find({ participantId: req.params.id }).sort({ createdAt: 1 }).lean()));
   r.post('/participants/:id/consent', admin, body(schemas.consent), async (req, res) => { await recordConsent(req.user, req.params.id, req.body, config); ok(res); });
   r.put('/participants/:id/public-name', admin, body(schemas.publicName), async (req, res) => { await setPublicName(req.user, req.params.id, req.body.publicName); ok(res); });
@@ -175,11 +148,11 @@ function participantRoutes(r, admin, config) {
 }
 
 /** There is deliberately no route here that sets a rank, a score or a winner. */
-export function adminRoutes(config, mailer) {
+export function adminRoutes(config) {
   const r = Router();
   const admin = allow('ADMIN');
   r.param('id', idParam);
-  mentorRoutes(r, admin, config, mailer);
+  mentorRoutes(r, admin);
   cycleRoutes(r, admin, config);
   participantRoutes(r, admin, config);
   oversightRoutes(r, admin);

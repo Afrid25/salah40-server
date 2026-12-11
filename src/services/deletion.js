@@ -1,4 +1,4 @@
-import { DeletionRequest, Enrollment, OneTimeCode, Participant, PrayerRecord, Session, User } from '../models/index.js';
+import { DeletionRequest, Enrollment, Participant, PrayerRecord, Session, User } from '../models/index.js';
 import { conflict, notFound, unprocessable } from '../errors.js';
 import { audit, inTx } from './audit.js';
 
@@ -42,7 +42,6 @@ export async function execute(admin, id, { phrase, reason }) {
         { _id: request.targetId, updatedAt: request.targetVersion, archivedAt: null }, { archivedAt: new Date() }, { session },
       );
       if (!participant) throw conflict('CHANGED_SINCE_PREVIEW');
-      await OneTimeCode.deleteMany({ participantId: participant._id }, { session });
       if (participant.userId) {
         await User.updateOne({ _id: participant.userId }, { status: 'SUSPENDED' }, { session });
         await Session.deleteMany({ userId: participant.userId }, { session });

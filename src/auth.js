@@ -1,9 +1,13 @@
 import { betterAuth } from 'better-auth';
+import { createAuthMiddleware } from 'better-auth/api';
 import { mongodbAdapter } from 'better-auth/adapters/mongodb';
 import { username } from 'better-auth/plugins';
 import mongoose from 'mongoose';
 import { checkPassword, hashPassword } from './crypto.js';
+import { auditUnknownGoogle, sessionGate } from './services/access.js';
+import { assertNotLocked, settle } from './services/lockout.js';
 
+const USERNAME_SIGN_IN = '/sign-in/username';
 const CHILD_SESSION_SECONDS = 14 * 86_400;
 
 /** Needs an open Mongoose connection, whose MongoDB client it shares. */
@@ -22,7 +26,19 @@ export function createAuth(config) {
       minPasswordLength: 8,
       password: { hash: hashPassword, verify: ({ hash, password }) => checkPassword(hash, password) },
     },
-    disabledPaths: ['/sign-in/email', '/sign-up/email'],
+    disabledPaths: ['/sign-in/email', '/sign-up/email', '/is-username-available'],
+    onAPIError: { errorURL: `${config.APP_ORIGIN}/` }, // a broken Google return; the page reads ?error=
+    databaseHooks: { session: { create: { before: sessionGate } } },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === USERNAME_SIGN_IN) await assertNotLocked(ctx.body?.username);
+      }),
+      after: createAuthMiddleware(async (ctx) => {
+        const { returned } = ctx.context;
+        if (ctx.path === USERNAME_SIGN_IN) await settle(ctx.body?.username, returned instanceof Error ? returned : null);
+        await auditUnknownGoogle(ctx);
+      }),
+    },
     socialProviders: {
       google: {
         clientId: config.GOOGLE_CLIENT_ID,

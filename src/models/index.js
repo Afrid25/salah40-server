@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { CONSENT_METHODS, LOCATIONS, PRAYERS } from '../domain/rules.js';
+import { CONSENT_METHODS, LOCATIONS, MENTOR_CONSENT, PRAYERS } from '../domain/rules.js';
 
 const { Schema, model } = mongoose;
 const id = (ref) => ({ type: Schema.Types.ObjectId, ref });
@@ -11,43 +11,52 @@ const make = (name, fields, indexes = []) => {
   return model(name, schema);
 };
 
-// --- People
-export const User = make('User', {
-  role: req(String, { enum: ['ADMIN', 'MENTOR', 'PARTICIPANT', 'TRACKER'] }),
-  loginId: req(String), // lower-case email, or participant code
-  name: req(String),
-  passwordHash: String,
-  status: oneOf(['INVITED', 'ACTIVE', 'SUSPENDED'], { default: 'INVITED' }),
-  emailVerifiedAt: Date,
-  language: oneOf(['bn', 'en'], { default: 'bn' }),
-  totpSecret: String, // encrypted
-  totpEnabled: { type: Boolean, default: false },
-  lastTotpStep: { type: Number, default: 0 },
-  recoveryHashes: [String],
-  failedLogins: { type: Number, default: 0 },
-  lockedUntil: Date,
-  participantId: id('Participant'),
-  birthDate: String,
-}, [[{ loginId: 1, role: 1 }, { unique: true }]]); // one email may hold separate accounts, each with its own role
+// --- People. These are BetterAuth's own collections, read and written here too. It builds their unique indexes itself.
+const owned = (name, collection, fields) => model(name, new Schema(fields, { timestamps: true, collection }));
 
-/** Who the Admin allows to be a mentor. Separate from User.emailVerifiedAt: a mentor needs both. */
+export const User = owned('User', 'user', {
+  role: req(String, { enum: ['ADMIN', 'MENTOR', 'PARTICIPANT'] }),
+  status: oneOf(['INVITED', 'ACTIVE', 'SUSPENDED'], { default: 'INVITED' }),
+  name: req(String),
+  email: req(String), // lower case; a child's is hidden and unusable
+  emailVerified: { type: Boolean, default: false },
+  username: String, // children only
+  displayUsername: String,
+  image: String,
+  language: oneOf(['bn', 'en'], { default: 'bn' }),
+  participantId: id('Participant'),
+});
+
+export const Session = owned('Session', 'session', {
+  userId: { ...id('User'), required: true },
+  token: req(String),
+  expiresAt: req(Date, { expires: 0 }),
+  ipAddress: String,
+  userAgent: String,
+});
+
+/** How a user signs in: 'google', or 'credential' with a password. */
+export const Account = owned('Account', 'account', {
+  userId: { ...id('User'), required: true },
+  providerId: req(String),
+  accountId: req(String),
+  password: String,
+});
+
+/** Failed sign-ins per username, whether or not it exists, so a lock reveals nothing. */
+export const SignInLock = make('SignInLock', {
+  key: req(String, { unique: true }), // a hash of the username
+  failures: req(Number),
+  expiresAt: req(Date, { expires: 0 }),
+});
+
+/** Who the Admin allows to be a mentor. Revoking changes this row; the user and their history stay. */
 export const MentorAuthorization = make('MentorAuthorization', {
   userId: { ...id('User'), required: true, unique: true },
   email: req(String, { unique: true }),
   status: req(String, { enum: ['AUTHORIZED', 'SUSPENDED', 'REVOKED'] }),
   authorizedBy: id('User'),
   authorizedAt: Date,
-  inviteExpiresAt: Date,
-});
-
-export const Session = make('Session', {
-  userId: { ...id('User'), required: true, index: true },
-  tokenHash: req(String, { unique: true }),
-  csrf: req(String),
-  mfa: { type: Boolean, default: false },
-  recovering: { type: Boolean, default: false }, // may replace the authenticator, and nothing else
-  pendingTotpSecret: String, // encrypted; becomes the user's only once proven
-  expiresAt: req(Date, { expires: 0 }),
 });
 
 export const OneTimeCode = make('OneTimeCode', {
@@ -77,7 +86,7 @@ export const Participant = make('Participant', {
 export const ConsentRecord = make('ConsentRecord', {
   participantId: { ...id('Participant'), required: true },
   status: req(String, { enum: ['GRANTED', 'WITHDRAWN'] }),
-  method: oneOf(CONSENT_METHODS),
+  method: oneOf([...CONSENT_METHODS, MENTOR_CONSENT]),
   consentDate: String, // the date on the form
   reason: String,
   recordedBy: { ...id('User'), required: true },
