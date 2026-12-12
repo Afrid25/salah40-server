@@ -37,8 +37,8 @@ describe('BetterAuth', () => {
     assert.equal((await signIn({ password: 'wrong password' })).status, 401);
   });
 
-  test('email sign-in and sign-up do not exist', async () => {
-    assert.equal((await post('/sign-in/email', { email: HIDDEN_EMAIL, password: PASSWORD })).status, 404);
+  test('a hidden email cannot sign in, and sign-up does not exist', async () => {
+    assert.equal((await post('/sign-in/email', { email: HIDDEN_EMAIL, password: PASSWORD })).status, 401);
     assert.equal((await post('/sign-up/email', { email: 'new@example.com', password: PASSWORD, name: 'New', role: 'ADMIN' })).status, 404);
   });
 

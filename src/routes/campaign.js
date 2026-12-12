@@ -1,12 +1,14 @@
 import { Router } from 'express';
-import { AttendanceRequest, Cycle, Enrollment, Milestone, Participant, PersonalPrayer, PrayerRecord, QazaRecord, RankingSnapshot, Series } from '../models/index.js';
+import { AttendanceRequest, Cycle, Enrollment, Milestone, Participant, PrayerRecord, QazaRecord, RankingSnapshot, Series } from '../models/index.js';
 import { allow, body, idParam } from '../middleware/index.js';
 import { cycleState, isDate, todayIn } from '../domain/dates.js';
-import { badRequest, notFound, unprocessable } from '../errors.js';
+import { badRequest, notFound } from '../errors.js';
 import { createParticipant, enrollmentInScope, rename } from '../services/participants.js';
 import { childUsername, createChildLogin, resetChildPassword } from '../services/childLogins.js';
 import { completeQaza, review, reviewQaza, submit } from '../services/attendance.js';
 import { progressOf, publicEntries, rankCycle, syncMilestones, topThree } from '../services/progress.js';
+import { tryCatchUp } from '../services/daily.js';
+import { rosterOf } from '../services/roster.js';
 import { audit } from '../services/audit.js';
 import { ok, paging } from './http.js';
 import { schemas } from './schemas.js';
@@ -17,6 +19,7 @@ const submitters = allow('MENTOR', 'PARTICIPANT');
 
 function cycleRoutes(r, config) {
   r.get('/cycles', people, async (_req, res) => {
+    await tryCatchUp(config); // every visit starts here
     const today = todayIn(config.TIME_ZONE);
     const [series, cycles] = await Promise.all([Series.findOne().lean(), Cycle.find().sort({ startDate: -1 }).limit(50).lean()]);
     ok(res, { today, series, cycles: cycles.map((c) => ({ ...c, state: cycleState(c, today) })) });
@@ -138,23 +141,14 @@ function requestRoutes(r, config) {
   });
 }
 
-/** Personal trackers: separate data, no enrollment, no ranking. */
-function trackerRoutes(r, config) {
-  r.get('/tracker/prayers', allow('TRACKER'), async (req, res) => {
+/** A mentor's list of their own participants, with one day each. Read only. */
+function rosterRoutes(r, config) {
+  r.get('/roster', allow('MENTOR'), async (req, res) => {
+    const { cycleId } = req.query;
+    if (!/^[0-9a-f]{24}$/i.test(String(cycleId ?? ''))) throw badRequest('INVALID_INPUT');
     const { limit, page, skip } = paging(req.query);
-    const filter = { userId: req.user._id };
-    const [list, all] = await Promise.all([
-      PersonalPrayer.find(filter).sort({ date: -1 }).skip(skip).limit(limit).lean(),
-      PersonalPrayer.aggregate([{ $match: filter }, { $group: { _id: '$location', n: { $sum: 1 } } }]),
-    ]);
-    const { MOSQUE: mosque = 0, HOME: home = 0 } = Object.fromEntries(all.map((x) => [x._id, x.n]));
-    ok(res, { today: todayIn(config.TIME_ZONE), prayers: list, counts: { mosque, home, total: mosque + home } }, { page, limit });
-  });
-  r.put('/tracker/prayers', allow('TRACKER'), body(schemas.personal), async (req, res) => {
-    const { date, prayer, location, congregation } = req.body;
-    if (date > todayIn(config.TIME_ZONE)) throw unprocessable('DATE_NOT_ALLOWED');
-    await PersonalPrayer.updateOne({ userId: req.user._id, date, prayer }, { location, congregation }, { upsert: true });
-    ok(res);
+    const { list, total, date } = await rosterOf(req.user, String(cycleId), { skip, limit }, config);
+    ok(res, list, { total, page, limit, date });
   });
 }
 
@@ -166,6 +160,6 @@ export function campaignRoutes(config) {
   enrollmentRoutes(r, config);
   childLoginRoutes(r, config);
   requestRoutes(r, config);
-  trackerRoutes(r, config);
+  rosterRoutes(r, config);
   return r;
 }

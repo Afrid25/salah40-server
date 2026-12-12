@@ -2,22 +2,21 @@ import 'dotenv/config';
 import mongoose from 'mongoose';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
-import { rollCycles } from './services/cycles.js';
+import { buildIndexes, connect } from './db.js';
+import { tryCatchUp } from './services/daily.js';
 
 const config = loadConfig();
-await mongoose.connect(config.MONGODB_URI);
-await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
+await connect(config.MONGODB_URI);
+await buildIndexes();
+if (config.ADMIN_EMAILS.length === 0) console.warn('ADMIN_EMAILS is empty, so nobody can sign in as an Admin.');
 
-const roll = () => rollCycles().catch((error) => console.error('Cycle check failed', error));
-await roll();
-const timer = setInterval(roll, 5 * 60_000);
+await tryCatchUp(config);
 
 const server = createApp({ config })
   .listen(config.PORT, () => console.info(`Salah40 API on port ${config.PORT}`));
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
-    clearInterval(timer);
     server.close(async () => { await mongoose.disconnect(); process.exit(0); });
   });
 }

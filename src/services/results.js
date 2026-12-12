@@ -6,6 +6,18 @@ import { conflict, unprocessable } from '../errors.js';
 import { audit, inTx } from './audit.js';
 import { rankCycle } from './progress.js';
 
+const DUPLICATE_KEY = 11000;
+
+/** Whether anything in the cycle still waits for a person. */
+export async function itemsPending(cycle, session = null) {
+  const enrollmentId = { $in: await Enrollment.distinct('_id', { cycleId: cycle._id }).session(session) };
+  const requests = await AttendanceRequest.countDocuments({ enrollmentId, status: 'PENDING' }).session(session);
+  const qaza = await QazaRecord.countDocuments({ enrollmentId, status: 'COMPLETION_PENDING' }).session(session);
+  const reviews = await Review.countDocuments({ cycleId: cycle._id, status: 'OPEN' }).session(session);
+  return requests + qaza + reviews > 0;
+}
+
+/** `admin` is null when it happens by itself. */
 export async function finalize(admin, cycle, config, now) {
   const today = todayIn(config.TIME_ZONE, now);
   const state = cycleState(cycle, today);
@@ -17,12 +29,7 @@ export async function finalize(admin, cycle, config, now) {
     if (locked.modifiedCount !== 1) throw conflict('ALREADY_FINALIZED');
     // Closing every enrollment conflicts with any attendance write still in progress.
     await Enrollment.updateMany({ cycleId: cycle._id }, { closedAt: new Date() }, { session });
-    const ids = await Enrollment.find({ cycleId: cycle._id }).distinct('_id').session(session);
-    const enrollmentId = { $in: ids };
-    const pending = await AttendanceRequest.countDocuments({ enrollmentId, status: 'PENDING' }).session(session);
-    const qaza = await QazaRecord.countDocuments({ enrollmentId, status: 'COMPLETION_PENDING' }).session(session);
-    const reviews = await Review.countDocuments({ cycleId: cycle._id, status: 'OPEN' }).session(session);
-    if (pending + qaza + reviews > 0) throw conflict('ITEMS_PENDING');
+    if (await itemsPending(cycle, session)) throw conflict('ITEMS_PENDING');
     await audit(admin, 'CYCLE_FINALIZED', { cycleId: cycle._id }, session);
   });
   return ensureSnapshot(cycle);
@@ -31,7 +38,9 @@ export async function finalize(admin, cycle, config, now) {
 /** After locking, nothing can change, so this is safe to run again if it was interrupted. */
 export async function ensureSnapshot(cycle) {
   const entries = await rankCycle(cycle._id);
-  await RankingSnapshot.updateOne({ cycleId: cycle._id }, { $setOnInsert: { rulesVersion: RANKING_RULES_VERSION, entries } }, { upsert: true });
+  await RankingSnapshot.updateOne({ cycleId: cycle._id }, { $setOnInsert: { rulesVersion: RANKING_RULES_VERSION, entries } }, { upsert: true }).catch((error) => {
+    if (error.code !== DUPLICATE_KEY) throw error; // someone else saved the same one first
+  });
   return RankingSnapshot.findOne({ cycleId: cycle._id }).lean();
 }
 

@@ -6,5 +6,6 @@
   "ignore": [
     "test/",
     "node_modules/"
-  ]
+  ],
+  "delay": 500
 }

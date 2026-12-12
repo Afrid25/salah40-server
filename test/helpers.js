@@ -9,6 +9,8 @@ import { Account, Cycle, Enrollment, MentorAuthorization, Participant, Series, S
 import { addDays, cycleEnd, todayIn } from '../src/domain/dates.js';
 
 export const AUTH_ENV = { BETTER_AUTH_SECRET: 'test-secret-'.repeat(4), GOOGLE_CLIENT_ID: 'test-id', GOOGLE_CLIENT_SECRET: 'test-secret' };
+/** Everyone makeUser can make an Admin, and the two addresses tests name. */
+const ADMIN_EMAILS = ['owner@example.com', 'admin@example.com', ...Array.from({ length: 500 }, (_, i) => `admin${i}@example.com`)].join();
 export const PASSWORD = 'correct horse battery';
 export const today = () => todayIn('Asia/Dhaka');
 
@@ -17,7 +19,7 @@ export async function startWorld(overrides = {}) {
   const mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   const config = loadConfig({
     NODE_ENV: 'test', MONGODB_URI: mongo.getUri('salah40'), APP_ORIGIN: 'http://localhost:3000',
-    ...AUTH_ENV, MINOR_REGISTRATION_ENABLED: 'true',
+    ...AUTH_ENV, ADMIN_EMAILS, MINOR_REGISTRATION_ENABLED: 'true',
     ...overrides,
   });
   await mongoose.connect(config.MONGODB_URI);

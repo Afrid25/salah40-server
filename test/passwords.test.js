@@ -1,0 +1,252 @@
+// Email sign-in, forgotten passwords, and who may be an Admin.
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, describe, test } from 'node:test';
+import mongoose from 'mongoose';
+import { Account, AuditLog, MentorAuthorization, Session, User } from '../src/models/index.js';
+import { loadConfig } from '../src/config.js';
+import { hashPassword } from '../src/crypto.js';
+import { mayUse } from '../src/services/access.js';
+import { setAdmin } from '../src/services/admins.js';
+import { outbox, resetEmail, welcomeEmail } from '../src/services/mail.js';
+import { AUTH_ENV, Client, makeCycle, makeParticipant, makeUser, PASSWORD, startWorld } from './helpers.js';
+import { googleSignIn } from './fakeGoogle.js';
+
+const NEW_PASSWORD = 'another good password';
+let w; let admin; let mentor; let hash;
+before(async () => { w = await startWorld(); hash = await hashPassword(PASSWORD); });
+after(() => w.stop());
+const givePassword = ({ user }) => Account.create({ userId: user._id, providerId: 'credential', accountId: user.id, password: hash });
+const verifications = () => mongoose.connection.collection('verification');
+beforeEach(async () => {
+  await w.reset();
+  await verifications().deleteMany({});
+  outbox.length = 0;
+  [admin, mentor] = [await makeUser(w.url, 'ADMIN'), await makeUser(w.url, 'MENTOR')];
+  await Promise.all([givePassword(admin), givePassword(mentor)]);
+});
+
+const client = () => new Client(w.url);
+const emailSignIn = (email, password = PASSWORD, portal = undefined) => client().call('POST', '/auth/sign-in/email', { email, password }, portal && { 'x-portal': portal });
+const enter = async (email, password, portal) => {
+  const c = client();
+  const res = await c.call('POST', '/auth/sign-in/email', { email, password }, portal && { 'x-portal': portal });
+  assert.equal(res.status, 200, res.text);
+  return c;
+};
+const is = (res, status, code) => { assert.deepEqual([res.status, res.code], [status, code], res.text); return res; };
+const askReset = (email) => client().post('/auth/request-password-reset', { email });
+const reset = (token, newPassword = NEW_PASSWORD) => client().post('/auth/reset-password', { token, newPassword });
+const tokenIn = (message) => /#token=([\w-]+)/.exec(message.text)[1];
+/** The email goes out after the answer. */
+async function mailed(count = 1) {
+  for (let i = 0; i < 100 && outbox.length < count; i += 1) await new Promise((r) => { setTimeout(r, 20); });
+  assert.equal(outbox.length, count);
+  return outbox.at(-1);
+}
+const quiet = () => new Promise((r) => { setTimeout(r, 300); });
+
+describe('email sign-in', () => {
+  test('a mentor and an Admin sign in, each on their own page', async () => {
+    const m = await enter(mentor.user.email.toUpperCase(), PASSWORD, 'mentor');
+    assert.deepEqual((await m.get('/me')).data, { id: mentor.user.id, name: mentor.user.name, role: 'MENTOR', language: 'bn', email: mentor.user.email });
+    assert.equal((await (await enter(admin.user.email, PASSWORD, 'admin')).get('/admin/audit')).status, 200);
+    for (const portal of [undefined, 'mentor', 'ADMIN']) is(await emailSignIn(admin.user.email, PASSWORD, portal), 403, 'WRONG_PORTAL');
+    is(await emailSignIn(mentor.user.email, PASSWORD, 'admin'), 403, 'WRONG_PORTAL');
+  });
+  test("a child's hidden email is always refused, even with the right password", async () => {
+    const child = await makeParticipant(w.url, mentor, await makeCycle());
+    const sessions = await Session.countDocuments();
+    for (const email of [child.user.email, ` ${child.user.email}`.trim().toUpperCase()]) is(await emailSignIn(email), 401, 'INVALID_EMAIL_OR_PASSWORD');
+    assert.equal(await Session.countDocuments(), sessions);
+    assert.equal((await client().childSignIn(child.user.username)).status, 200);
+  });
+  test('a refusal never says whether an account exists', async () => {
+    const google = await makeUser(w.url, 'MENTOR'); // has no password
+    const child = await makeParticipant(w.url, mentor, await makeCycle());
+    const replies = await Promise.all([mentor.user.email, google.user.email, child.user.email, 'nobody@example.com'].map((e) => emailSignIn(e, 'wrong password')));
+    for (const r of replies) is(r, 401, 'INVALID_EMAIL_OR_PASSWORD');
+    assert.equal(new Set(replies.map((r) => r.code)).size, 1);
+  });
+  test('five wrong tries lock an email for 15 minutes, whether or not it exists', async () => {
+    for (const email of [mentor.user.email, 'nobody@example.com']) {
+      for (let i = 0; i < 5; i += 1) is(await emailSignIn(email, 'wrong password'), 401, 'INVALID_EMAIL_OR_PASSWORD');
+      is(await emailSignIn(email.toUpperCase()), 429, 'LOCKED_OUT');
+    }
+    assert.equal(await AuditLog.countDocuments({ action: 'SIGN_IN_LOCKED' }), 1);
+  });
+  test('a suspended or revoked mentor is refused', async () => {
+    for (const status of ['SUSPENDED', 'REVOKED']) {
+      await MentorAuthorization.updateOne({ userId: mentor.user._id }, { status });
+      is(await emailSignIn(mentor.user.email), 403, 'ACCESS_ENDED');
+    }
+  });
+  test('signing up, and using a username plus email, stay impossible', async () => {
+    assert.equal((await client().post('/auth/sign-up/email', { email: 'x@example.com', password: PASSWORD, name: 'X' })).status, 404);
+    for (const path of ['change-password', 'set-password', 'change-email', 'update-user', 'verify-password']) assert.equal((await mentor.api.post(`/auth/${path}`, {})).status, 404, path);
+    is(await client().childSignIn(mentor.user.email), 422, 'INVALID_USERNAME');
+  });
+});
+
+describe('a forgotten password', () => {
+  test('the link works once, ends every session and lifts a lock', async () => {
+    for (let i = 0; i < 5; i += 1) await emailSignIn(mentor.user.email, 'wrong password');
+    const answer = is(await askReset(mentor.user.email), 200);
+    const message = await mailed();
+    assert.equal(message.to, mentor.user.email);
+    assert.ok(message.text.includes(`${w.config.APP_ORIGIN}/reset-password#token=`));
+    const token = tokenIn(message);
+    assert.ok(!answer.text.includes(token));
+    const saved = await verifications().findOne({ value: mentor.user.id });
+    assert.ok(!JSON.stringify(saved).includes(token), 'only a hash is stored');
+    assert.ok(Math.abs(saved.expiresAt - Date.now() - 3_600_000) < 60_000);
+    assert.equal((await reset(token)).status, 200);
+    assert.equal((await mentor.api.get('/enrollments')).status, 401);
+    is(await reset(token, 'a third password'), 400, 'INVALID_TOKEN');
+    await enter(mentor.user.email, NEW_PASSWORD);
+    is(await emailSignIn(mentor.user.email, PASSWORD), 401, 'INVALID_EMAIL_OR_PASSWORD');
+    assert.ok(await AuditLog.exists({ action: 'PASSWORD_RESET', targetId: mentor.user.id }));
+    assert.match((await Account.findOne({ userId: mentor.user._id })).password, /^\$argon2id\$/);
+  });
+  test('the answer is the same for everyone, and only those with access get an email', async () => {
+    const child = await makeParticipant(w.url, mentor, await makeCycle());
+    const suspended = await makeUser(w.url, 'MENTOR');
+    await MentorAuthorization.updateOne({ userId: suspended.user._id }, { status: 'SUSPENDED' });
+    const outsider = await makeUser(w.url, 'ADMIN', { email: 'outsider@example.com' });
+    const answers = [];
+    for (const email of [mentor.user.email, 'nobody@example.com', child.user.email, suspended.user.email, outsider.user.email]) answers.push(is(await askReset(email), 200).text);
+    assert.equal(new Set(answers).size, 1);
+    await quiet();
+    assert.deepEqual(outbox.map((m) => m.to), [mentor.user.email]);
+  });
+  test('an expired link fails, a short password does not use one up, and one reset cancels the other links', async () => {
+    await askReset(mentor.user.email);
+    const first = tokenIn(await mailed());
+    await askReset(mentor.user.email);
+    const second = tokenIn(await mailed(2));
+    is(await reset(first, 'short12'), 400, 'PASSWORD_TOO_SHORT');
+    assert.equal((await reset(first)).status, 200);
+    is(await reset(second), 400, 'INVALID_TOKEN');
+    await askReset(mentor.user.email);
+    const third = tokenIn(await mailed(3));
+    await verifications().updateMany({ value: mentor.user.id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+    is(await reset(third), 400, 'INVALID_TOKEN');
+  });
+  test('asking again and again is refused, for an unknown address too', async () => {
+    for (const email of [mentor.user.email, 'nobody@example.com']) {
+      for (let i = 0; i < 3; i += 1) assert.equal((await askReset(email)).status, 200);
+      is(await askReset(email), 429, 'TOO_MANY_REQUESTS');
+    }
+  });
+  test('resetting opens no account whose access has ended', async () => {
+    await askReset(mentor.user.email);
+    const token = tokenIn(await mailed());
+    await MentorAuthorization.updateOne({ userId: mentor.user._id }, { status: 'REVOKED' });
+    await reset(token);
+    is(await emailSignIn(mentor.user.email, NEW_PASSWORD), 403, 'ACCESS_ENDED');
+  });
+  test('emails are in both languages, and a name cannot add HTML', () => {
+    const link = 'https://a.example/reset-password#token=x';
+    for (const m of [resetEmail({ link }), welcomeEmail({ name: '<img src=x>', link })]) {
+      assert.match(m.html, /lang="bn"/); assert.match(m.html, /lang="en"/);
+      assert.ok(m.html.includes(link) && !m.html.includes('<img'));
+    }
+  });
+});
+
+describe('the Admin helps a mentor', () => {
+  const authorize = async (email = 'new@example.com') => (await admin.api.post('/admin/mentors', { email, name: 'New Mentor' }));
+  test('a new mentor gets a welcome link that lasts 24 hours and sets a password', async () => {
+    const { data } = await authorize();
+    assert.equal(data.emailSent, true);
+    const message = await mailed();
+    assert.deepEqual([message.to, /New Mentor/.test(message.text)], ['new@example.com', true]);
+    const { expiresAt } = await verifications().findOne({ value: data.id });
+    assert.ok(Math.abs(expiresAt - Date.now() - 24 * 3_600_000) < 60_000);
+    assert.equal((await reset(tokenIn(message))).status, 200);
+    const c = await enter('new@example.com', NEW_PASSWORD);
+    assert.equal((await c.get('/me')).data.role, 'MENTOR');
+    const google = await googleSignIn(w.url, w.config.APP_ORIGIN, 'new@example.com'); // Google still works beside it
+    assert.equal(google.error, null);
+  });
+  test('the Admin sends the welcome again or starts a reset, and both are audited', async () => {
+    const { id } = (await authorize()).data;
+    for (const path of ['welcome', 'password']) assert.equal((await admin.api.post(`/admin/mentors/${id}/${path}`)).status, 200);
+    assert.equal(outbox.length, 3);
+    const actions = (await AuditLog.find({ targetId: id }).sort({ _id: 1 })).map((a) => a.action);
+    assert.deepEqual(actions, ['MENTOR_AUTHORIZED', 'MENTOR_WELCOMED', 'MENTOR_WELCOMED', 'MENTOR_RESET_SENT']);
+    assert.doesNotMatch(JSON.stringify(await AuditLog.find().lean()), /new@example|token/);
+  });
+  test('only the Admin, and only for a mentor with access', async () => {
+    const child = await makeParticipant(w.url, mentor, await makeCycle());
+    for (const p of [mentor, child]) for (const path of ['welcome', 'password']) assert.equal((await p.api.post(`/admin/mentors/${mentor.user.id}/${path}`)).status, 403);
+    for (const id of [child.user.id, admin.user.id]) is(await admin.api.post(`/admin/mentors/${id}/password`), 404, 'NOT_FOUND');
+    await MentorAuthorization.updateOne({ userId: mentor.user._id }, { status: 'REVOKED' });
+    is(await admin.api.post(`/admin/mentors/${mentor.user.id}/password`), 422, 'MENTOR_NOT_ACTIVE');
+    assert.equal(outbox.length, 0);
+  });
+});
+
+describe('changing your own password', () => {
+  const change = (api, currentPassword, newPassword = NEW_PASSWORD) => api.post('/me/password', { currentPassword, newPassword });
+  test('needs the current one, keeps this device and signs out the others', async () => {
+    const [here, there] = [await enter(mentor.user.email, PASSWORD), await enter(mentor.user.email, PASSWORD)];
+    is(await change(here, 'wrong password'), 400, 'WRONG_PASSWORD');
+    is(await change(here, PASSWORD, 'short12'), 400, 'INVALID_INPUT');
+    const done = is(await change(here, PASSWORD), 200);
+    assert.doesNotMatch(done.text, /password/i);
+    assert.equal((await here.get('/enrollments')).status, 200);
+    assert.equal((await there.get('/enrollments')).status, 401);
+    await enter(mentor.user.email, NEW_PASSWORD);
+  });
+  test('cannot be guessed at, and is refused to children, Google-only users and visitors', async () => {
+    const child = await makeParticipant(w.url, mentor, await makeCycle());
+    is(await change(child.api, PASSWORD), 403, 'FORBIDDEN');
+    is(await change(client(), PASSWORD), 401, 'SIGN_IN_REQUIRED');
+    is(await change((await makeUser(w.url, 'MENTOR')).api, PASSWORD), 409, 'NO_PASSWORD');
+    for (let i = 0; i < 5; i += 1) is(await change(mentor.api, 'wrong password'), 400, 'WRONG_PASSWORD');
+    is(await change(mentor.api, PASSWORD), 429, 'LOCKED_OUT');
+  });
+});
+
+describe('only ADMIN_EMAILS may be Admins', () => {
+  const OUTSIDER = 'outsider@example.com';
+  test('1. set-admin refuses anyone else', async () => {
+    await assert.rejects(setAdmin({ email: OUTSIDER, name: 'X' }, w.config), /NOT_IN_ADMIN_EMAILS/);
+    assert.equal(await User.countDocuments({ email: OUTSIDER }), 0);
+  });
+  test('2. signing in is refused, by password and by Google', async () => {
+    const outsider = await makeUser(w.url, 'ADMIN', { email: OUTSIDER });
+    await givePassword(outsider);
+    is(await emailSignIn(OUTSIDER, PASSWORD, 'admin'), 403, 'ACCESS_ENDED');
+    assert.equal((await googleSignIn(w.url, w.config.APP_ORIGIN, OUTSIDER, { portal: 'admin' })).error, 'ACCESS_ENDED');
+  });
+  test('3. every request is refused, the moment they are taken off the list', async () => {
+    assert.equal((await admin.api.get('/admin/audit')).status, 200);
+    const shorter = await w.with({ ADMIN_EMAILS: ['owner@example.com'] });
+    const same = new Client(shorter, admin.api.cookie);
+    assert.equal((await same.get('/admin/audit')).status, 401);
+    assert.equal((await same.get('/me')).data, null);
+    assert.equal(await mayUse(admin.user, { ADMIN_EMAILS: [] }), false);
+  });
+  test('4. production does not start without the list or email', () => {
+    const good = { ...AUTH_ENV, NODE_ENV: 'production', MONGODB_URI: 'x', APP_ORIGIN: 'https://a.example', ADMIN_EMAILS: ' Owner@Example.com , two@example.com', SMTP_URL: 'smtps://u:p@smtp.example.com', MAIL_FROM: 'a@example.com', CRON_SECRET: 'c'.repeat(32), PROXY_SECRET: 'p'.repeat(32) };
+    assert.deepEqual(loadConfig(good).ADMIN_EMAILS, ['owner@example.com', 'two@example.com']);
+    for (const name of ['ADMIN_EMAILS', 'SMTP_URL', 'MAIL_FROM']) for (const value of [undefined, '']) assert.throws(() => loadConfig({ ...good, [name]: value }), new RegExp(name));
+    assert.throws(() => loadConfig({ ...good, ADMIN_EMAILS: 'not-an-email' }), /ADMIN_EMAILS/);
+    assert.deepEqual(loadConfig({ ...good, NODE_ENV: 'development', ADMIN_EMAILS: '' }).ADMIN_EMAILS, []);
+  });
+  test('set-admin sets a password, and running it again resets it', async () => {
+    const owner = { email: 'owner@example.com', name: 'Owner' };
+    await setAdmin({ ...owner, password: PASSWORD }, w.config);
+    const c = await enter(owner.email, PASSWORD, 'admin');
+    await setAdmin(owner, w.config); // no password given: nothing changes
+    assert.equal((await c.get('/admin/audit')).status, 200);
+    const log = await AuditLog.find({ action: 'ADMIN_SET' }).lean();
+    await setAdmin({ ...owner, password: NEW_PASSWORD }, w.config);
+    assert.equal((await c.get('/admin/audit')).status, 401);
+    is(await emailSignIn(owner.email, PASSWORD, 'admin'), 401, 'INVALID_EMAIL_OR_PASSWORD');
+    await enter(owner.email, NEW_PASSWORD, 'admin');
+    await assert.rejects(setAdmin({ ...owner, password: 'short12' }, w.config), /INVALID_INPUT/);
+    assert.doesNotMatch(JSON.stringify(log), /correct horse/);
+  });
+});

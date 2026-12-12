@@ -7,8 +7,8 @@ const MAX_FAILURES = 5;
 const LOCK_MS = 15 * 60_000;
 const DUPLICATE_KEY = 11000;
 
-const normalize = (username) => username.trim().toLowerCase();
-const keyOf = (username) => sha256(normalize(username));
+const normalize = (login) => login.trim().toLowerCase();
+const keyOf = (login) => sha256(normalize(login));
 
 /** Counts an attempt and returns the state before it. One atomic step, so parallel guesses cannot slip past. */
 async function count(key, now) {
@@ -22,9 +22,9 @@ async function count(key, now) {
 }
 
 /** Before the password is checked. A success clears the count again. */
-export async function assertNotLocked(username, now = new Date()) {
-  if (typeof username !== 'string') return; // BetterAuth refuses it
-  const key = keyOf(username);
+export async function assertNotLocked(login, now = new Date()) {
+  if (typeof login !== 'string') return; // BetterAuth refuses it
+  const key = keyOf(login);
   const before = await count(key, now).catch((error) => {
     if (error.code !== DUPLICATE_KEY) throw error; // two first attempts at once
     return count(key, now);
@@ -33,14 +33,14 @@ export async function assertNotLocked(username, now = new Date()) {
 }
 
 /** After the attempt. `error` is what BetterAuth answered, if it refused. */
-export async function settle(username, error) {
-  if (typeof username !== 'string') return;
-  const key = keyOf(username);
+export async function settle(login, error) {
+  if (typeof login !== 'string') return;
+  const key = keyOf(login);
   if (!error) await SignInLock.deleteOne({ key });
   else if (error.body?.code !== 'LOCKED_OUT' && await SignInLock.exists({ key, failures: MAX_FAILURES })) {
-    const user = await User.findOne({ username: normalize(username) });
+    const user = await User.findOne({ $or: [{ username: normalize(login) }, { email: normalize(login) }] });
     if (user) await audit(user, 'SIGN_IN_LOCKED', { outcome: 'REFUSED', targetId: user.id });
   }
 }
 
-export const clearLock = (username, session = null) => SignInLock.deleteOne({ key: keyOf(username) }, { session });
+export const clearLock = (login, session = null) => SignInLock.deleteOne({ key: keyOf(login) }, { session });

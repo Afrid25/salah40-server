@@ -24,6 +24,7 @@ export const schemas = {
   // Without the tick, the service answers CONSENT_REQUIRED, which says more than INVALID_INPUT.
   childLogin: z.strictObject({ username: z.string().trim().toLowerCase().regex(USERNAME), password, consent: z.boolean().default(false) }),
   childPassword: z.strictObject({ password }),
+  changePassword: z.strictObject({ currentPassword: z.string().min(1).max(MAX_PASSWORD), newPassword: password }),
   rename: z.strictObject({ displayName: name }),
   language: z.strictObject({ language: z.enum(['bn', 'en']) }),
   mentor: z.strictObject({ email: z.email().max(200), name }),
@@ -54,5 +55,4 @@ export const schemas = {
   ]), (v) => v.action === 'VOID'),
   execute: z.strictObject({ phrase: z.string().max(20), reason }),
   restore: z.strictObject({ reason }),
-  personal: noHomeCongregation(z.strictObject({ date, prayer, ...placed })),
 };

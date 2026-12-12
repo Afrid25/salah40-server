@@ -37,9 +37,10 @@ describe('configuration', () => {
   test('registering children is off by default', () => {
     assert.equal(loadConfig(good).MINOR_REGISTRATION_ENABLED, false);
   });
-  test('production needs https, but no email service', () => {
-    assert.ok(loadConfig({ ...good, NODE_ENV: 'production' }));
-    assert.throws(() => loadConfig({ ...good, NODE_ENV: 'production', APP_ORIGIN: 'http://a.example' }), /https/);
+  test('production needs https', () => {
+    const production = { ...good, NODE_ENV: 'production', ADMIN_EMAILS: 'a@example.com', SMTP_URL: 'smtps://u:p@smtp.example.com', MAIL_FROM: 'a@example.com', CRON_SECRET: 'c'.repeat(32), PROXY_SECRET: 'p'.repeat(32) };
+    assert.ok(loadConfig(production));
+    assert.throws(() => loadConfig({ ...production, APP_ORIGIN: 'http://a.example' }), /https/);
   });
 });
 
@@ -49,7 +50,7 @@ describe('sign-in and security', () => {
     const res = expect(await c.childSignIn(child.user.username), 200);
     assert.match(res.cookie, /HttpOnly/);
     assert.match(res.cookie, /SameSite=Lax/);
-    assert.deepEqual((await c.get('/me')).data, { id: child.user.id, name: child.user.name, role: 'PARTICIPANT', language: 'bn' });
+    assert.deepEqual((await c.get('/me')).data, { id: child.user.id, name: child.user.name, role: 'PARTICIPANT', language: 'bn', username: child.user.username });
   });
   test('the same error for unknown users and wrong passwords', async () => {
     const replies = [await new Client(w.url).childSignIn('nobody'), await new Client(w.url).childSignIn(child.user.username, 'wrong')];
@@ -57,7 +58,7 @@ describe('sign-in and security', () => {
     assert.equal(replies[0].text, replies[1].text);
   });
   test('a hidden email cannot be used instead of the username', async () => {
-    expect(await new Client(w.url).post('/auth/sign-in/email', { email: child.user.email, password: 'x' }), 404);
+    expect(await new Client(w.url).post('/auth/sign-in/email', { email: child.user.email, password: 'correct horse battery' }), 401);
     expect(await new Client(w.url).childSignIn(child.user.email), 422);
   });
   test('a change from any other page is refused', async () => {

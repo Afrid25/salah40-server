@@ -1,5 +1,7 @@
 # Hosting review: salah40-server
 
+> **Superseded.** The owner chose Vercel, and the problems listed here have been fixed. To deploy, follow [DEPLOY.md](DEPLOY.md). Kept as a record.
+
 Reviewed 2026-12-11. Read-only: nothing deployed. **[V]** verified in code or installed packages. **[D]** provider documentation, via web search. **[A]** assumption; test before relying on it.
 
 **Verdict: Render, paid instance, one always-on copy, API private behind the Next client.** Vercel fits the client but not this API as written.

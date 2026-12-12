@@ -1,11 +1,12 @@
 import { Router } from 'express';
-import { AuditLog, ConsentRecord, Cycle, Enrollment, Participant, PrayerRecord, RankingSnapshot, Review, Series } from '../models/index.js';
+import { AttendanceRequest, AuditLog, ConsentRecord, Cycle, Enrollment, Participant, PrayerRecord, RankingSnapshot, Review, Series } from '../models/index.js';
 import { allow, body, idParam } from '../middleware/index.js';
 import { cycleState, todayIn } from '../domain/dates.js';
 import { conflict, notFound, unprocessable } from '../errors.js';
 import { audit } from '../services/audit.js';
 import { authorizeMentor, changeAccess, listMentors } from '../services/mentors.js';
 import { createSeries, pauseNext, resume } from '../services/cycles.js';
+import { mailMentor } from '../services/passwords.js';
 import { enrollExisting, reassign, recordConsent, setPublicName } from '../services/participants.js';
 import { correct } from '../services/attendance.js';
 import { publicEntries, rankCycle } from '../services/progress.js';
@@ -25,7 +26,7 @@ async function resultOf(cycle) {
   return (await RankingSnapshot.findOne({ cycleId: cycle._id }).lean() ?? await ensureSnapshot(cycle)).entries;
 }
 
-function mentorRoutes(r, admin) {
+function mentorRoutes(r, admin, config, auth) {
   r.get('/mentors', admin, async (req, res) => {
     const { limit, page, skip } = paging(req.query);
     const { list, total } = await listMentors({ skip, limit });
@@ -33,8 +34,12 @@ function mentorRoutes(r, admin) {
   });
   r.post('/mentors', admin, body(schemas.mentor), async (req, res) => {
     const user = await authorizeMentor(req.user, req.body);
-    ok(res, { id: user.id });
+    // They are authorized either way. If the email fails, the Admin is told and can send it again.
+    const emailSent = await mailMentor(req.user, user.id, 'WELCOME', auth, config).then(() => true, () => false);
+    ok(res, { id: user.id, emailSent });
   });
+  r.post('/mentors/:id/welcome', admin, async (req, res) => { await mailMentor(req.user, req.params.id, 'WELCOME', auth, config); ok(res); });
+  r.post('/mentors/:id/password', admin, async (req, res) => { await mailMentor(req.user, req.params.id, 'RESET', auth, config); ok(res); });
   r.post('/mentors/:id/revoke', admin, body(schemas.revoke), async (req, res) => {
     await changeAccess(req.user, req.params.id, 'REVOKE', req.body.reason);
     ok(res);
@@ -112,6 +117,11 @@ function oversightRoutes(r, admin) {
     const { limit, skip } = paging(req.query);
     ok(res, await Review.find({ status: 'OPEN' }).sort({ createdAt: 1 }).skip(skip).limit(limit).populate('recordId', '-history').lean());
   });
+  /** What waits for somebody: children's submissions for their mentors, and flagged records for the Admin. */
+  r.get('/waiting', admin, async (_req, res) => {
+    const [requests, reviews] = await Promise.all([AttendanceRequest.countDocuments({ status: 'PENDING' }), Review.countDocuments({ status: 'OPEN' })]);
+    ok(res, { requests, reviews });
+  });
   r.post('/reviews/:id/decide', admin, body(schemas.decide), async (req, res) => {
     const { outcome, reason } = req.body;
     const review = await Review.findOneAndUpdate({ _id: req.params.id, status: 'OPEN' },
@@ -148,11 +158,11 @@ function participantRoutes(r, admin, config) {
 }
 
 /** There is deliberately no route here that sets a rank, a score or a winner. */
-export function adminRoutes(config) {
+export function adminRoutes(config, auth) {
   const r = Router();
   const admin = allow('ADMIN');
   r.param('id', idParam);
-  mentorRoutes(r, admin);
+  mentorRoutes(r, admin, config, auth);
   cycleRoutes(r, admin, config);
   participantRoutes(r, admin, config);
   oversightRoutes(r, admin);

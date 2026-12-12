@@ -155,7 +155,7 @@ describe('the mentor registry', () => {
     await act(id, 'suspend', { suspended: false });
     await revoke(id);
     const { data } = expect(await admin.api.get(`/admin/mentors/${id}/history`), 200);
-    assert.deepEqual(data.map((a) => a.action), ['MENTOR_REVOKED', 'ACCOUNT_REINSTATED', 'ACCOUNT_SUSPENDED', 'MENTOR_AUTHORIZED']);
+    assert.deepEqual(data.map((a) => a.action), ['MENTOR_REVOKED', 'ACCOUNT_REINSTATED', 'ACCOUNT_SUSPENDED', 'MENTOR_WELCOMED', 'MENTOR_AUTHORIZED']);
     assert.deepEqual([data[0].reason, data[0].actorId.name], ['Left the program', admin.user.name]);
     assert.deepEqual(Object.keys(data[0].actorId).sort(), ['_id', 'name']);
   });

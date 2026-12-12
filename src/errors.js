@@ -12,4 +12,5 @@ export const unauthorized = (code = 'SIGN_IN_REQUIRED') => new AppError(401, cod
 export const forbidden = (code = 'FORBIDDEN') => new AppError(403, code);
 export const notFound = () => new AppError(404, 'NOT_FOUND');
 export const conflict = (code) => new AppError(409, code);
+export const unavailable = (code) => new AppError(503, code);
 export const unprocessable = (code, details) => new AppError(422, code, details);

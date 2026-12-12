@@ -43,10 +43,17 @@ export const Account = owned('Account', 'account', {
   password: String,
 });
 
-/** Failed sign-ins per username, whether or not it exists, so a lock reveals nothing. */
+/** Failed sign-ins per username or email, whether or not it exists, so a lock reveals nothing. */
 export const SignInLock = make('SignInLock', {
-  key: req(String, { unique: true }), // a hash of the username
+  key: req(String, { unique: true }), // a hash of it
   failures: req(Number),
+  expiresAt: req(Date, { expires: 0 }),
+});
+
+/** Uses within a time window, such as requests from one address. */
+export const RateCount = make('RateCount', {
+  key: req(String, { unique: true }), // a hash
+  count: req(Number),
   expiresAt: req(Date, { expires: 0 }),
 });
 
@@ -183,15 +190,6 @@ export const RankingSnapshot = make('RankingSnapshot', {
   rulesVersion: req(Number),
   entries: [Schema.Types.Mixed],
 });
-
-// --- Personal trackers: deliberately unconnected to any campaign collection
-export const PersonalPrayer = make('PersonalPrayer', {
-  userId: { ...id('User'), required: true },
-  date: req(String),
-  prayer: req(String, { enum: PRAYERS }),
-  location: req(String, { enum: LOCATIONS }),
-  congregation: req(Boolean),
-}, [[{ userId: 1, date: 1, prayer: 1 }, { unique: true }]]);
 
 // --- Safety
 export const DeletionRequest = make('DeletionRequest', {

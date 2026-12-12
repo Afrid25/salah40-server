@@ -19,7 +19,7 @@ after(() => w.stop());
 beforeEach(async () => { await w.reset(); await mongoose.connection.collection('users').deleteMany({}); });
 
 const google = (email, options) => googleSignIn(w.url, w.config.APP_ORIGIN, email, options);
-const admin = () => setAdmin({ email: ADMIN, name: 'Owner' });
+const admin = () => setAdmin({ email: ADMIN, name: 'Owner' }, w.config);
 async function mentor(status = 'AUTHORIZED', user = {}) {
   const made = await User.create({ role: 'MENTOR', status: 'ACTIVE', name: 'Teacher', email: MENTOR, emailVerified: true, ...user });
   if (status) await MentorAuthorization.create({ userId: made._id, email: MENTOR, status, authorizedAt: new Date() });
@@ -39,7 +39,7 @@ const childSignIn = async (username, password = PASSWORD) => {
 
 describe('set-admin', () => {
   test('creates an Admin with a verified email and no password, and is audited', async () => {
-    const { user, outcome } = await setAdmin({ email: ' Owner@Example.com ', name: 'Owner' });
+    const { user, outcome } = await setAdmin({ email: ' Owner@Example.com ', name: 'Owner' }, w.config);
     assert.deepEqual([outcome, user.email, user.role, user.status, user.emailVerified], ['CREATED', ADMIN, 'ADMIN', 'ACTIVE', true]);
     assert.equal(await Account.countDocuments(), 0);
     assert.ok(await AuditLog.exists({ action: 'ADMIN_SET', targetId: user.id, actorRole: 'SYSTEM' }));
@@ -48,9 +48,9 @@ describe('set-admin', () => {
     const first = await admin();
     await User.updateOne({ _id: first.user._id }, { status: 'SUSPENDED' });
     await Account.create({ userId: first.user._id, providerId: 'credential', accountId: first.user.id, password: 'x' });
-    const { user, outcome } = await setAdmin({ email: ADMIN, name: 'Renamed' });
+    const { user, outcome } = await setAdmin({ email: ADMIN, name: 'Renamed' }, w.config);
     assert.deepEqual([outcome, user.id, user.name, user.status], ['UPDATED', first.user.id, 'Renamed', 'ACTIVE']);
-    assert.deepEqual([await User.countDocuments(), await Account.countDocuments()], [1, 0]);
+    assert.deepEqual([await User.countDocuments(), await Account.countDocuments()], [1, 1]); // and keeps the password
   });
   test('an Admin from before BetterAuth is converted, not duplicated', async () => {
     const users = mongoose.connection.collection('users');
@@ -66,8 +66,8 @@ describe('set-admin', () => {
     await mentor('REVOKED');
     await User.create({ role: 'PARTICIPANT', name: 'Child', email: 'abc@child.salah40.invalid', username: 'kid' });
     await mongoose.connection.collection('users').insertOne({ role: 'MENTOR', loginId: 'old@example.com', name: 'Old' });
-    for (const email of [MENTOR, 'abc@child.salah40.invalid', 'new@child.salah40.invalid', 'old@example.com']) await assert.rejects(setAdmin({ email, name: 'X' }), /EMAIL_IN_USE/);
-    for (const bad of [{ email: 'x', name: 'X' }, { email: ADMIN }, {}]) await assert.rejects(setAdmin(bad), /INVALID_INPUT/);
+    for (const email of [MENTOR, 'abc@child.salah40.invalid', 'new@child.salah40.invalid', 'old@example.com']) await assert.rejects(setAdmin({ email, name: 'X' }, { ADMIN_EMAILS: [email] }), /EMAIL_IN_USE/);
+    for (const bad of [{ email: 'x', name: 'X' }, { email: ADMIN }, {}]) await assert.rejects(setAdmin(bad, w.config), /INVALID_INPUT/);
     assert.equal(await User.countDocuments({ role: 'ADMIN' }), 0);
     assert.equal((await User.findOne({ email: MENTOR })).role, 'MENTOR');
   });
@@ -121,7 +121,7 @@ describe('the sign-in gate', () => {
       await refusedWith('ACCESS_ENDED', ADMIN, { portal: 'admin' });
       await refusedWith('ACCESS_ENDED', MENTOR);
     }
-    assert.equal(await mayUse(await User.findById(user._id)), false);
+    assert.equal(await mayUse(await User.findById(user._id), w.config), false);
   });
   test('revoked while at Google: refused on return', async () => {
     const user = await mentor();
@@ -130,9 +130,9 @@ describe('the sign-in gate', () => {
   test('a session older than the authorization is refused', async () => {
     const user = await mentor();
     const { authorizedAt } = await MentorAuthorization.findOne();
-    assert.equal(await mayUse(user, { createdAt: new Date(authorizedAt.getTime() - 1) }), false);
-    assert.equal(await mayUse(user, { createdAt: authorizedAt }), true);
-    assert.equal(await mayUse(user), true);
+    assert.equal(await mayUse(user, w.config, { createdAt: new Date(authorizedAt.getTime() - 1) }), false);
+    assert.equal(await mayUse(user, w.config, { createdAt: authorizedAt }), true);
+    assert.equal(await mayUse(user, w.config), true);
   });
   test('cancelling at Google returns with an error and no session', async () => refusedWith('access_denied', MENTOR, { error: 'access_denied' }));
   test('a role in the Google profile changes nothing', async () => {
