@@ -1,12 +1,12 @@
 import { Router } from 'express';
-import { AttendanceRequest, Cycle, Enrollment, Milestone, Participant, PrayerRecord, QazaRecord, RankingSnapshot, Series } from '../models/index.js';
+import { AttendanceRequest, Cycle, Enrollment, Milestone, Participant, PrayerRecord, QazaRecord, RankingSnapshot, Series, User } from '../models/index.js';
 import { allow, body, idParam } from '../middleware/index.js';
 import { cycleState, isDate, todayIn } from '../domain/dates.js';
 import { badRequest, notFound } from '../errors.js';
 import { createParticipant, enrollmentInScope, rename } from '../services/participants.js';
 import { childUsername, createChildLogin, resetChildPassword } from '../services/childLogins.js';
-import { completeQaza, review, reviewQaza, submit } from '../services/attendance.js';
-import { progressOf, publicEntries, rankCycle, syncMilestones, topThree } from '../services/progress.js';
+import { approveDay, completeQaza, review, reviewQaza, submit } from '../services/attendance.js';
+import { liveRanking, progressOf, publicEntries, syncMilestones, topThree } from '../services/progress.js';
 import { tryCatchUp } from '../services/daily.js';
 import { rosterOf } from '../services/roster.js';
 import { audit } from '../services/audit.js';
@@ -16,6 +16,15 @@ import { schemas } from './schemas.js';
 const CACHE_MS = 60_000;
 const people = allow('ADMIN', 'MENTOR', 'PARTICIPANT');
 const submitters = allow('MENTOR', 'PARTICIPANT');
+const isStaff = (user) => user.role !== 'PARTICIPANT';
+/** Who recorded or verified something, by name, for mentors and the Admin. A child is shown none. */
+const withNames = (query, user, fields) => (isStaff(user) ? query.populate(fields, 'name') : query);
+/** Adds `addedBy`, the name of who added each child, and leaves `mentorId` an id. For staff only. */
+async function withAdders(list) {
+  const ids = [...new Set(list.map((e) => String(e.mentorId)))];
+  const names = new Map((await User.find({ _id: { $in: ids } }).select('name').lean()).map((u) => [String(u._id), u.name]));
+  return list.map((e) => ({ ...e, addedBy: names.get(String(e.mentorId)) ?? null }));
+}
 
 function cycleRoutes(r, config) {
   r.get('/cycles', people, async (_req, res) => {
@@ -31,13 +40,15 @@ function cycleRoutes(r, config) {
     const hit = cache.get(cycleId);
     if (hit && hit.until > Date.now()) return hit.value;
     const snapshot = await RankingSnapshot.findOne({ cycleId }).lean();
-    const value = topThree(snapshot?.entries ?? await rankCycle(cycleId)).map(({ rank, participantId }) => ({ rank, participantId }));
+    const cycle = snapshot ? null : await Cycle.findById(cycleId).lean();
+    const entries = snapshot?.entries ?? (cycle ? await liveRanking(cycle, todayIn(config.TIME_ZONE)) : []);
+    const value = topThree(entries).map(({ rank, participantId }) => ({ rank, participantId }));
     cache.set(cycleId, { value, until: Date.now() + CACHE_MS });
     return value;
   }
   r.get('/cycles/:id/top', people, async (req, res) => {
-    const { role, participantId, _id } = req.user;
-    const own = { PARTICIPANT: { participantId }, MENTOR: { mentorId: _id }, ADMIN: {} }[role];
+    const { role, participantId } = req.user;
+    const own = role === 'PARTICIPANT' ? { participantId } : {};
     if (!await Enrollment.exists({ cycleId: req.params.id, ...own })) {
       if (role !== 'ADMIN') throw notFound();
     }
@@ -52,25 +63,26 @@ function enrollmentRoutes(r, config) {
     ok(res, { id: participant.id, code: participant.code, enrollmentId: enrollment.id });
   });
 
-  /** Admin: everyone. Mentor: assigned only. Participant: self only. */
+  /** Admin and every active mentor: everyone (owner decision, 2026-12-12). Participant: self only. */
   r.get('/enrollments', people, async (req, res) => {
     const { limit, page, skip } = paging(req.query);
     const { cycleId } = req.query;
     if (cycleId !== undefined && !/^[0-9a-f]{24}$/i.test(String(cycleId))) throw badRequest('INVALID_INPUT');
-    const scope = { ADMIN: {}, MENTOR: { mentorId: req.user._id }, PARTICIPANT: { participantId: req.user.participantId } }[req.user.role];
+    const scope = req.user.role === 'PARTICIPANT' ? { participantId: req.user.participantId } : {};
     const filter = { ...scope, ...(cycleId && { cycleId: String(cycleId) }) };
     const [list, total] = await Promise.all([
       Enrollment.find(filter).sort({ _id: -1 }).skip(skip).limit(limit).select('-writes').populate('participantId', 'code displayName archivedAt consentStatus publicName publicCode').lean(),
       Enrollment.countDocuments(filter),
     ]);
-    ok(res, list, { total, page, limit });
+    ok(res, isStaff(req.user) ? await withAdders(list) : list, { total, page, limit });
   });
 
   const scoped = (req) => enrollmentInScope(req.user, req.params.id);
   r.get('/enrollments/:id/progress', people, async (req, res) => {
     const enrollment = await scoped(req);
     const person = await Participant.findById(enrollment.participantId).select('displayName code').lean();
-    ok(res, { person, ...(await progressOf(enrollment, config)) });
+    const adder = isStaff(req.user) && await User.findById(enrollment.mentorId).select('name').lean();
+    ok(res, { person, ...(adder && { addedBy: adder.name }), ...(await progressOf(enrollment, config)) });
   });
   r.patch('/enrollments/:id/participant', allow('ADMIN', 'MENTOR'), body(schemas.rename), async (req, res) => {
     await rename(req.user, await scoped(req), req.body.displayName);
@@ -83,7 +95,7 @@ function enrollmentRoutes(r, config) {
     const filter = { enrollmentId: enrollment._id, date: { $gte: from, $lte: to } };
     if (req.user.role === 'ADMIN') await audit(req.user, 'HISTORY_VIEWED', { targetId: enrollment.id, cycleId: enrollment.cycleId });
     const [records, pending] = await Promise.all([
-      PrayerRecord.find({ ...filter, verification: 'VERIFIED' }).select('date prayer kind location congregation source late submittedOn').lean(),
+      withNames(PrayerRecord.find({ ...filter, verification: 'VERIFIED' }).select('date prayer kind location congregation source late submittedOn submittedBy verifiedBy'), req.user, 'submittedBy verifiedBy').lean(),
       AttendanceRequest.find({ ...filter, status: 'PENDING' }).select('date prayer kind location congregation').lean(),
     ]);
     ok(res, { records, pending });
@@ -95,7 +107,7 @@ function enrollmentRoutes(r, config) {
 
   r.get('/enrollments/:id/qaza', people, async (req, res) => {
     const enrollment = await scoped(req);
-    ok(res, await QazaRecord.find({ enrollmentId: enrollment._id, status: { $ne: 'VOIDED' } }).sort({ originalDate: -1 }).lean());
+    ok(res, await withNames(QazaRecord.find({ enrollmentId: enrollment._id, status: { $ne: 'VOIDED' } }).sort({ originalDate: -1 }), req.user, 'submittedBy verifiedBy').lean());
   });
   r.post('/enrollments/:id/qaza/:qazaId/complete', submitters, body(schemas.qazaComplete), async (req, res) => {
     const qaza = await completeQaza(req.user, await scoped(req), req.params.qazaId, req.body.completedOn, config);
@@ -114,7 +126,7 @@ function enrollmentRoutes(r, config) {
   });
 }
 
-/** A child's username and password, kept by the mentor they have now. No answer ever holds a password. */
+/** A child's username and password, kept by any active mentor. No answer ever holds a password. */
 function childLoginRoutes(r, config) {
   const mentor = allow('MENTOR');
   r.get('/enrollments/:id/login', mentor, async (req, res) => ok(res, { username: await childUsername(req.user, req.params.id) }));
@@ -128,12 +140,21 @@ function childLoginRoutes(r, config) {
 }
 
 function requestRoutes(r, config) {
+  /** Everything waiting, for any active mentor; with enrollmentId, one participant's. Oldest first. */
   r.get('/requests', allow('MENTOR'), async (req, res) => {
     const { limit, skip } = paging(req.query);
-    const enrollmentId = { $in: await Enrollment.distinct('_id', { mentorId: req.user._id }) };
-    const list = await AttendanceRequest.find({ enrollmentId, status: 'PENDING' }).sort({ createdAt: 1 }).skip(skip).limit(limit)
+    const { enrollmentId } = req.query;
+    if (enrollmentId !== undefined && !/^[0-9a-f]{24}$/i.test(String(enrollmentId))) throw badRequest('INVALID_INPUT');
+    const filter = { status: 'PENDING', ...(enrollmentId && { enrollmentId: String(enrollmentId) }) };
+    const list = await AttendanceRequest.find(filter).sort({ date: 1, createdAt: 1 }).skip(skip).limit(limit)
+      .select('enrollmentId date prayer kind location congregation source late submittedOn submittedBy createdAt')
+      .populate('submittedBy', 'name role')
       .populate({ path: 'enrollmentId', select: 'participantId', populate: { path: 'participantId', select: 'displayName code' } }).lean();
     ok(res, list);
+  });
+  /** One participant's one day, accepted together. Each is still its own record and audit entry. */
+  r.post('/enrollments/:id/requests/approve-day', allow('MENTOR'), body(schemas.approveDay), async (req, res) => {
+    ok(res, await approveDay(req.user, await enrollmentInScope(req.user, req.params.id), req.body, config));
   });
   r.post('/requests/:id/review', allow('MENTOR'), body(schemas.review), async (req, res) => {
     const done = await review(req.user, req.params.id, req.body.decision, req.body.reason, config);
@@ -141,14 +162,16 @@ function requestRoutes(r, config) {
   });
 }
 
-/** A mentor's list of their own participants, with one day each. Read only. */
+/** Everyone in a cycle, for any active mentor, with one day and what waits for review. Read only. */
 function rosterRoutes(r, config) {
   r.get('/roster', allow('MENTOR'), async (req, res) => {
-    const { cycleId } = req.query;
-    if (!/^[0-9a-f]{24}$/i.test(String(cycleId ?? ''))) throw badRequest('INVALID_INPUT');
+    const isId = (v) => /^[0-9a-f]{24}$/i.test(String(v ?? ''));
+    const { cycleId, enrollmentId } = req.query;
+    if (enrollmentId === undefined ? !isId(cycleId) : !isId(enrollmentId) || cycleId !== undefined) throw badRequest('INVALID_INPUT');
     const { limit, page, skip } = paging(req.query);
-    const { list, total, date } = await rosterOf(req.user, String(cycleId), { skip, limit }, config);
-    ok(res, list, { total, page, limit, date });
+    const which = enrollmentId === undefined ? { cycleId: String(cycleId) } : { enrollmentId: String(enrollmentId) };
+    const { list, total, date, waiting } = await rosterOf(which, { skip, limit }, config);
+    ok(res, list, { total, page, limit, date, waiting });
   });
 }
 

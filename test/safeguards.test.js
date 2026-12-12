@@ -1,7 +1,7 @@
 // Ranking precedence, consent and children's privacy.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { AttendanceRequest, AuditLog, ConsentRecord, Cycle, Enrollment, Participant, PrayerRecord, Session, User } from '../src/models/index.js';
+import { AttendanceRequest, AuditLog, ConsentRecord, Cycle, Enrollment, MentorAuthorization, Participant, PrayerRecord, Session, User } from '../src/models/index.js';
 import { PRAYERS } from '../src/domain/rules.js';
 import { addDays, cycleEnd } from '../src/domain/dates.js';
 import { finalize } from '../src/services/results.js';
@@ -220,7 +220,7 @@ describe("children's privacy", () => {
     assert.deepEqual(shared.replace('﻿', '').trim().split('\r\n'), ['"Rank","Participant","Award"', `"1","${child.participant.publicCode}","Prize"`]);
     const named = expect(await admin.api.get(`${path}?names=true`), 200).text;
     assert.ok(named.includes(child.participant.displayName));
-    assert.deepEqual((await AuditLog.find({ action: 'RESULTS_EXPORTED' })).map((a) => a.details.withNames), [false, true]);
+    assert.deepEqual((await AuditLog.find({ action: 'RESULTS_EXPORTED' }).sort({ createdAt: 1 })).map((a) => a.details.withNames), [false, true]);
     for (const p of [mentor, child]) expect(await p.api.get(path), 403);
     await consent(WITHDRAW);
     assert.ok(!(await admin.api.get(path)).text.includes(child.participant.publicCode));
@@ -231,17 +231,33 @@ describe("children's privacy", () => {
       for (const path of ['/enrollments', `${at()}/progress`]) assert.ok(!(await p.api.get(path)).text.includes(birthDate));
     }
   });
-  test('a mentor may correct the name of an assigned child only', async () => {
-    expect(await other.api.patch(`${at()}/participant`, { displayName: 'Hacked' }), 404);
+  test('any mentor may correct a name; a child may not', async () => {
     expect(await child.api.patch(`${at()}/participant`, { displayName: 'Hacked' }), 403);
+    expect(await other.api.patch(`${at()}/participant`, { displayName: 'Other' }), 200);
+    assert.ok(await AuditLog.exists({ action: 'PARTICIPANT_RENAMED', actorId: other.user._id }));
     expect(await mentor.api.patch(`${at()}/participant`, { displayName: 'Fixed', birthDate: '2000-01-01' }), 400);
     expect(await mentor.api.patch(`${at()}/participant`, { displayName: 'Fixed' }), 200);
     assert.equal((await child.api.get('/me')).data.name, 'Fixed');
   });
-  test('a reassigned mentor loses access at once', async () => {
-    expect(await admin.api.patch(`/admin/enrollments/${child.enrollment.id}/mentor`, { mentorId: other.user.id }), 200);
-    for (const path of ['progress', 'qaza', `attendance?from=${today()}&to=${today()}`]) expect(await mentor.api.get(`${at()}/${path}`), 404);
-    expect(await mentor.api.post(`${at()}/attendance`, entry()), 404);
+  test('a suspended, revoked or never authorized mentor is refused at once', async () => {
+    const paths = ['progress', 'qaza', `attendance?from=${today()}&to=${today()}`];
+    const refused = async (who) => {
+      for (const path of paths) expect(await who.api.get(`${at()}/${path}`), 401);
+      expect(await who.api.post(`${at()}/attendance`, entry()), 401);
+      expect(await who.api.get(`/roster?cycleId=${cycle.id}`), 401);
+    };
+    await MentorAuthorization.updateOne({ userId: other.user._id }, { status: 'SUSPENDED' });
+    await refused(other);
+    await MentorAuthorization.updateOne({ userId: mentor.user._id }, { status: 'REVOKED' });
+    await refused(mentor);
+    const unknown = await makeUser(w.url, 'MENTOR');
+    await MentorAuthorization.deleteOne({ userId: unknown.user._id });
+    await refused(unknown);
+  });
+  test('a child cannot use any mentor route', async () => {
+    const mentorOnly = [['GET', `/roster?cycleId=${cycle.id}`], ['GET', '/requests'], ['GET', `${at()}/login`],
+      ['POST', `${at()}/requests/approve-day`, { date: today(), requestIds: ['0'.repeat(24)] }], ['PATCH', `${at()}/participant`, { displayName: 'X' }]];
+    for (const [method, path, data] of mentorOnly) expect(await child.api.call(method, path, data), 403);
   });
 
   const routesOf = (router, prefix) => router.stack.filter((l) => l.route).flatMap((l) => Object.keys(l.route.methods)

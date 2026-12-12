@@ -1,4 +1,4 @@
-import { AttendanceRequest, Cycle, Enrollment, Participant, PrayerRecord, QazaRecord } from '../models/index.js';
+import { AttendanceRequest, Cycle, Enrollment, Participant, PrayerRecord, QazaRecord, User } from '../models/index.js';
 import { cycleState, todayIn } from '../domain/dates.js';
 import { conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, inTx } from './audit.js';
@@ -90,25 +90,70 @@ const snapshot = ({ kind, location, congregation, verification, submittedBy, ver
   kind, location, congregation, verification, submittedBy, verifiedBy, requestId, at: updatedAt,
 });
 
+/** The name of whoever reviewed something first, for the answer a second mentor gets. */
+async function nameOf(userId) {
+  const user = userId && await User.findById(userId).select('name').lean();
+  return user?.name ?? null;
+}
+
+/** Any mentor may review, but only one review counts: a second one gets 409 with the first one's name. */
+async function alreadyReviewed(requestId) {
+  const done = await AttendanceRequest.findById(requestId).select('status reviewedBy').lean();
+  return conflict('ALREADY_REVIEWED', { status: done?.status ?? null, by: await nameOf(done?.reviewedBy) });
+}
+
+/** Decides one waiting request inside the caller's transaction. Null when someone decided it first. */
+async function decide(mentor, request, enrollment, { decision, reason, bulk = false }, session) {
+  const decided = await AttendanceRequest.findOneAndUpdate(
+    { _id: request._id, status: 'PENDING' },
+    { status: decision, reviewedBy: mentor._id, reason }, { session, returnDocument: 'after' },
+  );
+  if (!decided) return null;
+  if (decision === 'ACCEPTED') await saveRecord(decided, mentor, session);
+  await audit(mentor, `ATTENDANCE_${decision}`, { targetId: String(request._id), cycleId: enrollment.cycleId, reason, ...(bulk && { details: { bulk } }) }, session);
+  return decided;
+}
+
 /** A mentor decides on a participant's own submission. */
 export async function review(mentor, requestId, decision, reason, config, now) {
-  return inTx(async (session) => {
+  const decided = await inTx(async (session) => {
     const request = await AttendanceRequest.findById(requestId).session(session);
     const enrollment = request && await Enrollment.findById(request.enrollmentId).session(session);
-    if (!enrollment?.mentorId.equals(mentor._id)) throw notFound();
+    if (!enrollment) throw notFound();
     if (request.submittedBy.equals(mentor._id)) throw forbidden('OWN_SUBMISSION');
     await assertOpen(enrollment, todayIn(config.TIME_ZONE, now), session);
     await claim(enrollment, session);
     if (decision === 'ACCEPTED') await assertConsent(enrollment, session); // rejecting is always possible
-    const decided = await AttendanceRequest.findOneAndUpdate(
-      { _id: request._id, status: 'PENDING' },
-      { status: decision, reviewedBy: mentor._id, reason }, { session, returnDocument: 'after' },
-    );
-    if (!decided) throw conflict('ALREADY_REVIEWED');
-    if (decision === 'ACCEPTED') await saveRecord(decided, mentor, session);
-    await audit(mentor, `ATTENDANCE_${decision}`, { targetId: request.id, cycleId: enrollment.cycleId, reason }, session);
-    return decided;
+    return decide(mentor, request, enrollment, { decision, reason }, session);
   });
+  if (!decided) throw await alreadyReviewed(requestId);
+  return decided;
+}
+
+/**
+ * Accepts the chosen waiting requests of one participant's one day, in one transaction, each saved
+ * and audited as a single acceptance would be. Ones someone else decided first are skipped and
+ * reported with that person's name, so repeating the call changes nothing.
+ */
+export async function approveDay(mentor, enrollment, { date, requestIds }, config, now) {
+  const ids = [...new Set(requestIds)];
+  const requests = await AttendanceRequest.find({ _id: { $in: ids } }).lean();
+  if (requests.length !== ids.length || requests.some((r) => !r.enrollmentId.equals(enrollment._id))) throw notFound();
+  if (requests.some((r) => r.date !== date)) throw unprocessable('MIXED_DATES');
+  if (requests.some((r) => r.submittedBy.equals(mentor._id))) throw forbidden('OWN_SUBMISSION');
+  await assertOpen(enrollment, todayIn(config.TIME_ZONE, now));
+  const approved = await inTx(async (session) => {
+    await claim(enrollment, session);
+    await assertConsent(enrollment, session);
+    const done = [];
+    for (const request of requests) {
+      if (await decide(mentor, request, enrollment, { decision: 'ACCEPTED', bulk: true }, session)) done.push(String(request._id));
+    }
+    return done;
+  });
+  const left = requests.filter((r) => !approved.includes(String(r._id)));
+  const skipped = await Promise.all(left.map(async (r) => ({ id: String(r._id), ...(await alreadyReviewed(r._id)).details })));
+  return { approved, skipped };
 }
 
 export async function completeQaza(user, enrollment, qazaId, completedOn, config, now) {
@@ -133,6 +178,12 @@ export async function completeQaza(user, enrollment, qazaId, completedOn, config
   });
 }
 
+/** A rejected completion goes back to DUE and keeps no reviewer, so only an acceptance can be named. */
+async function qazaReviewed(qazaId) {
+  const qaza = await QazaRecord.findById(qazaId).select('status verifiedBy').lean();
+  return conflict('ALREADY_REVIEWED', { status: qaza?.status ?? null, by: qaza?.status === 'COMPLETED' ? await nameOf(qaza.verifiedBy) : null });
+}
+
 export async function reviewQaza(mentor, enrollment, qazaId, accepted, config, now) {
   await assertOpen(enrollment, todayIn(config.TIME_ZONE, now));
   return inTx(async (session) => {
@@ -144,7 +195,7 @@ export async function reviewQaza(mentor, enrollment, qazaId, accepted, config, n
       { _id: qazaId, enrollmentId: enrollment._id, status: 'COMPLETION_PENDING', submittedBy: { $ne: mentor._id } },
       change, { session, returnDocument: 'after' },
     );
-    if (!qaza) throw conflict('ALREADY_REVIEWED');
+    if (!qaza) throw await qazaReviewed(qazaId);
     await audit(mentor, accepted ? 'QAZA_COMPLETION_ACCEPTED' : 'QAZA_COMPLETION_REJECTED', { targetId: qaza.id, cycleId: enrollment.cycleId }, session);
     return qaza;
   });

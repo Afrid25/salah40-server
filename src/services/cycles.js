@@ -1,5 +1,6 @@
 import { Cycle, Series } from '../models/index.js';
-import { addDays, cycleEnd, todayIn } from '../domain/dates.js';
+import { addDays, cycleEnd, cycleState, todayIn } from '../domain/dates.js';
+import { currentRulesVersion } from '../domain/ranking.js';
 import { conflict, unprocessable } from '../errors.js';
 import { audit, inTx } from './audit.js';
 
@@ -35,6 +36,23 @@ export async function rollCycles(now = new Date()) {
       }
     }
   }
+}
+
+/**
+ * The ranking rules a cycle is judged by: the version in force on the day it started, saved then
+ * and never changed. A cycle that has not started yet would get today's version.
+ */
+export async function rulesVersionOf(cycle, today) {
+  if (cycle.rulesVersion != null) return cycle.rulesVersion;
+  if (cycleState(cycle, today) === 'SCHEDULED') return currentRulesVersion();
+  // Only the first save counts, so two requests at once agree.
+  await Cycle.updateOne({ _id: cycle._id, rulesVersion: null }, { rulesVersion: currentRulesVersion() });
+  return (await Cycle.findById(cycle._id).select('rulesVersion').lean()).rulesVersion;
+}
+
+/** Saves the rules version of every cycle that has started without one. Safe to repeat. */
+export async function fixStartedRules(today) {
+  await Cycle.updateMany({ rulesVersion: null, startDate: { $lte: today } }, { rulesVersion: currentRulesVersion() });
 }
 
 /** Never touches an active cycle; only stops the next one from starting. */

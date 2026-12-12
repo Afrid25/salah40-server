@@ -113,20 +113,16 @@ export async function rename(actor, enrollment, displayName) {
   });
 }
 
-export async function reassign(actor, enrollment, mentorId) {
-  await activeMentor(mentorId);
-  await inTx(async (session) => {
-    await Enrollment.updateOne({ _id: enrollment._id }, { mentorId }, { session });
-    await audit(actor, 'MENTOR_REASSIGNED', { targetId: enrollment.id, cycleId: enrollment.cycleId, details: { from: String(enrollment.mentorId), to: String(mentorId) } }, session);
-  });
-}
-
-/** The enrollment, if this person may see it. Anything else looks like it does not exist. */
+/**
+ * The enrollment, if this person may see it. Anything else looks like it does not exist.
+ * Owner decision (2026-12-12): the campaign runs at one mosque, so every active, authorized mentor
+ * serves every child, as with a class register. Only active mentors get this far: the session check
+ * runs mayUse on every request. The enrollment's mentorId only says who added the child.
+ */
 export async function enrollmentInScope(user, enrollmentId) {
   const enrollment = await Enrollment.findById(enrollmentId);
   if (!enrollment) throw notFound();
-  const allowed = user.role === 'ADMIN'
-    || (user.role === 'MENTOR' && enrollment.mentorId.equals(user._id))
+  const allowed = user.role === 'ADMIN' || user.role === 'MENTOR'
     || (user.role === 'PARTICIPANT' && enrollment.participantId.equals(user.participantId));
   if (!allowed) throw notFound();
   return enrollment;

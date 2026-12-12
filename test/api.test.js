@@ -152,20 +152,43 @@ describe('attendance', () => {
     expect(await mentor.api.post(`/requests/${id}/review`, { decision: 'REJECTED', reason: 'Was absent' }), 200);
     expect(await submit(child), 200);
   });
-  test('mentors cannot review their own or unassigned submissions', async () => {
+  test('any active mentor may review, but never their own, and never the Admin or a child', async () => {
     const { id } = (await submit(child)).data;
-    expect(await other.api.post(`/requests/${id}/review`, { decision: 'ACCEPTED' }), 404);
-    await AttendanceRequest.updateOne({ _id: id }, { submittedBy: mentor.user._id });
-    expect(await mentor.api.post(`/requests/${id}/review`, { decision: 'ACCEPTED' }), 403, 'OWN_SUBMISSION');
     for (const p of [admin, child]) expect(await p.api.post(`/requests/${id}/review`, { decision: 'ACCEPTED' }), 403);
+    expect(await other.api.post(`/requests/${id}/review`, { decision: 'ACCEPTED' }), 200); // not the one who added the child
+    const record = await PrayerRecord.findOne({ requestId: id });
+    assert.deepEqual([String(record.verifiedBy), String(record.submittedBy)], [other.user.id, child.user.id]);
+    assert.ok(await AuditLog.exists({ action: 'ATTENDANCE_ACCEPTED', actorId: other.user._id, targetId: id }));
+    const own = (await submit(child, { prayer: 'ASR' })).data.id;
+    await AttendanceRequest.updateOne({ _id: own }, { submittedBy: mentor.user._id });
+    expect(await mentor.api.post(`/requests/${own}/review`, { decision: 'ACCEPTED' }), 403, 'OWN_SUBMISSION');
   });
-  test('others look as if they do not exist', async () => {
-    const stranger = await makeParticipant(w.url, other, cycle);
-    for (const p of [mentor, child]) {
-      for (const path of ['progress', 'qaza', `attendance?from=${today()}&to=${today()}`]) expect(await p.api.get(`${at(stranger)}/${path}`), 404);
-      expect(await submit(p, {}, stranger), 404);
+  test('a second mentor to decide is told who decided first, and nothing is saved twice', async () => {
+    const { id } = (await submit(child)).data;
+    expect(await mentor.api.post(`/requests/${id}/review`, { decision: 'ACCEPTED' }), 200);
+    const late = expect(await other.api.post(`/requests/${id}/review`, { decision: 'REJECTED', reason: 'Not there' }), 409, 'ALREADY_REVIEWED');
+    assert.deepEqual(late.details, { status: 'ACCEPTED', by: mentor.user.name });
+    const { id: next } = (await submit(child, { prayer: 'ASR' })).data;
+    const both = await Promise.all([mentor, other].map((m) => m.api.post(`/requests/${next}/review`, { decision: 'ACCEPTED' })));
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+    const winner = both[0].status === 200 ? mentor : other;
+    assert.equal(both.find((r) => r.status === 409).details.by, winner.user.name);
+    assert.equal(await PrayerRecord.countDocuments({ enrollmentId: child.enrollment._id }), 2);
+    assert.equal(await AuditLog.countDocuments({ action: 'ATTENDANCE_ACCEPTED' }), 2);
+  });
+  test('every active mentor sees every child; a child sees only their own', async () => {
+    const theirs = await makeParticipant(w.url, other, cycle); // added by another mentor
+    for (const path of ['progress', 'qaza', `attendance?from=${today()}&to=${today()}`]) {
+      expect(await mentor.api.get(`${at(theirs)}/${path}`), 200);
+      expect(await child.api.get(`${at(theirs)}/${path}`), 404);
     }
-    assert.equal((await mentor.api.get('/enrollments')).data.length, 1);
+    expect(await submit(mentor, {}, theirs), 200);
+    expect(await submit(child, {}, theirs), 404);
+    assert.equal((await mentor.api.get(`${at(theirs)}/progress`)).data.addedBy, other.user.name);
+    assert.equal((await child.api.get(`${at()}/progress`)).data.addedBy, undefined);
+    expect(await mentor.api.get(`/enrollments/${'0'.repeat(24)}/progress`), 404);
+    assert.equal((await mentor.api.get('/enrollments')).data.length, 2);
+    assert.equal((await child.api.get('/enrollments')).data.length, 1);
     assert.equal((await admin.api.get('/enrollments')).data.length, 2);
     expect(await admin.api.get(`${at()}/attendance?from=${today()}&to=${today()}`), 200);
     assert.ok(await AuditLog.exists({ action: 'HISTORY_VIEWED' }));
@@ -266,13 +289,6 @@ describe('cycles', () => {
     expect(await admin.api.post('/admin/series/resume'), 422);
     expect(await admin.api.post('/admin/series/resume', { startDate: today() }), 200);
     assert.equal(await Cycle.countDocuments(), 2);
-  });
-  test('awards are fixed once a cycle starts', async () => {
-    const awards = [{ rank: 1, title: 'Prize' }];
-    expect(await admin.api.put(`/admin/cycles/${cycle.id}/awards`, { awards }), 422, 'CYCLE_STARTED');
-    const next = await makeCycle(-3);
-    expect(await admin.api.put(`/admin/cycles/${next.id}/awards`, { awards }), 200);
-    expect(await admin.api.put(`/admin/cycles/${next.id}/awards`, { awards: [...awards, ...awards] }), 400);
   });
 });
 

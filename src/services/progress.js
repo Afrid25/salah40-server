@@ -3,6 +3,7 @@ import { todayIn, addDays } from '../domain/dates.js';
 import { MILESTONE_DAYS } from '../domain/rules.js';
 import { denseRank, prayerCounts, rankingMetrics } from '../domain/ranking.js';
 import { evaluateDays, newMilestones, streakOf } from '../domain/streak.js';
+import { rulesVersionOf } from './cycles.js';
 
 async function daysOf(enrollment, config, now) {
   const [cycle, records, qazas] = await Promise.all([
@@ -23,7 +24,7 @@ export async function progressOf(enrollment, config, now) {
   return {
     cycle: { id: cycle._id, number: cycle.number, startDate: cycle.startDate, endDate: cycle.endDate },
     counts: prayerCounts(records),
-    metrics: rankingMetrics(records),
+    metrics: rankingMetrics(records, await rulesVersionOf(cycle, todayIn(config.TIME_ZONE, now))),
     streak: streakOf(days),
     qaza: { due: countQaza('DUE'), pending: countQaza('COMPLETION_PENDING'), completed: countQaza('COMPLETED') },
   };
@@ -47,8 +48,9 @@ export async function syncMilestones(enrollment, config, now) {
   return Milestone.find({ enrollmentId: enrollment._id, status: 'EARNED', shownAt: null }).sort({ firstDate: 1 }).lean();
 }
 
-/** The whole cycle's ranking, always calculated and never stored until finalized. */
-export async function rankCycle(cycleId) {
+/** The whole cycle's ranking under its own rules version, always calculated and never stored until finalized. */
+export async function rankCycle(cycleId, version) {
+  if (version == null) throw new Error('A ranking needs its cycle\'s rules version');
   const enrollments = await Enrollment.find({ cycleId }).lean();
   const [participants, records] = await Promise.all([
     Participant.find({ _id: { $in: enrollments.map((e) => e.participantId) } }).lean(),
@@ -61,10 +63,13 @@ export async function rankCycle(cycleId) {
     const person = names.get(String(e.participantId));
     return {
       enrollmentId: String(e._id), participantId: String(e.participantId), code: person.code, displayName: person.displayName,
-      ...rankingMetrics(byEnrollment.get(String(e._id)) ?? []),
+      ...rankingMetrics(byEnrollment.get(String(e._id)) ?? [], version),
     };
-  }));
+  }), version);
 }
+
+/** The ranking of a cycle not yet finalized. */
+export const liveRanking = async (cycle, today) => rankCycle(cycle._id, await rulesVersionOf(cycle, today));
 
 /** Only the first three ranks, however many people share them. People with no points are left out. */
 export const topThree = (entries) => entries.filter((e) => e.rank <= 3 && e.onTimeMosqueCount > 0);

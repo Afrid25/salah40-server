@@ -1,10 +1,10 @@
 import { AttendanceRequest, Cycle, Enrollment, QazaRecord, RankingSnapshot, Review } from '../models/index.js';
-import { RANKING_RULES_VERSION } from '../domain/ranking.js';
 import { cycleState, todayIn } from '../domain/dates.js';
 import { qazaDeadline } from '../domain/streak.js';
 import { conflict, unprocessable } from '../errors.js';
 import { audit, inTx } from './audit.js';
 import { rankCycle } from './progress.js';
+import { rulesVersionOf } from './cycles.js';
 
 const DUPLICATE_KEY = 11000;
 
@@ -37,8 +37,10 @@ export async function finalize(admin, cycle, config, now) {
 
 /** After locking, nothing can change, so this is safe to run again if it was interrupted. */
 export async function ensureSnapshot(cycle) {
-  const entries = await rankCycle(cycle._id);
-  await RankingSnapshot.updateOne({ cycleId: cycle._id }, { $setOnInsert: { rulesVersion: RANKING_RULES_VERSION, entries } }, { upsert: true }).catch((error) => {
+  // An ended cycle has always started, so its end date is a safe 'today'.
+  const rulesVersion = await rulesVersionOf(cycle, cycle.endDate);
+  const entries = await rankCycle(cycle._id, rulesVersion);
+  await RankingSnapshot.updateOne({ cycleId: cycle._id }, { $setOnInsert: { rulesVersion, entries } }, { upsert: true }).catch((error) => {
     if (error.code !== DUPLICATE_KEY) throw error; // someone else saved the same one first
   });
   return RankingSnapshot.findOne({ cycleId: cycle._id }).lean();

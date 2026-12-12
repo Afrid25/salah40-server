@@ -67,7 +67,7 @@ export class Client {
     const text = await res.text();
     const json = res.headers.get('content-type')?.includes('json') ? JSON.parse(text) : null;
     // BetterAuth's own routes answer without our envelope.
-    return { status: res.status, text, cookie: setCookie, data: json?.data, code: json?.error?.code ?? json?.code, meta: json?.meta };
+    return { status: res.status, text, cookie: setCookie, data: json?.data, code: json?.error?.code ?? json?.code, details: json?.error?.details, meta: json?.meta };
   }
   get(path) { return this.call('GET', path); }
   post(path, data = {}) { return this.call('POST', path, data); }

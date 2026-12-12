@@ -1,15 +1,15 @@
 import { Router } from 'express';
 import { AttendanceRequest, AuditLog, ConsentRecord, Cycle, Enrollment, Participant, PrayerRecord, RankingSnapshot, Review, Series } from '../models/index.js';
 import { allow, body, idParam } from '../middleware/index.js';
-import { cycleState, todayIn } from '../domain/dates.js';
-import { conflict, notFound, unprocessable } from '../errors.js';
-import { audit } from '../services/audit.js';
+import { todayIn } from '../domain/dates.js';
+import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
+import { audit, inTx } from '../services/audit.js';
 import { authorizeMentor, changeAccess, listMentors } from '../services/mentors.js';
 import { createSeries, pauseNext, resume } from '../services/cycles.js';
 import { mailMentor } from '../services/passwords.js';
-import { enrollExisting, reassign, recordConsent, setPublicName } from '../services/participants.js';
+import { enrollExisting, recordConsent, setPublicName } from '../services/participants.js';
 import { correct } from '../services/attendance.js';
-import { publicEntries, rankCycle } from '../services/progress.js';
+import { liveRanking, publicEntries } from '../services/progress.js';
 import { ensureSnapshot, finalize, privateCsv, shareableCsv, withAwards } from '../services/results.js';
 import * as deletion from '../services/deletion.js';
 import { ok, paging } from './http.js';
@@ -21,8 +21,8 @@ async function need(model, filter) {
   return doc;
 }
 
-async function resultOf(cycle) {
-  if (!cycle.finalizedAt) return rankCycle(cycle._id);
+async function resultOf(cycle, today) {
+  if (!cycle.finalizedAt) return liveRanking(cycle, today);
   return (await RankingSnapshot.findOne({ cycleId: cycle._id }).lean() ?? await ensureSnapshot(cycle)).entries;
 }
 
@@ -71,17 +71,21 @@ function cycleRoutes(r, admin, config) {
     await resume(req.user, series, req.body.startDate);
     ok(res);
   });
-  // Awards of a started cycle are fixed, so a change can never favour someone.
+  // Awards may change until results are final, then never; every change is recorded with both lists.
   r.put('/cycles/:id/awards', admin, body(schemas.awards), async (req, res) => {
     const cycle = await need(Cycle, { _id: req.params.id });
-    if (cycleState(cycle, todayIn(config.TIME_ZONE)) !== 'SCHEDULED') throw unprocessable('CYCLE_STARTED');
-    await Cycle.updateOne({ _id: cycle._id }, { awards: req.body.awards });
-    await audit(req.user, 'AWARDS_CHANGED', { cycleId: cycle._id });
+    const { awards } = req.body;
+    await inTx(async (session) => {
+      // Matching on finalizedAt means a change racing with finalizing is refused, never lost.
+      const saved = await Cycle.updateOne({ _id: cycle._id, finalizedAt: null }, { awards }, { session });
+      if (saved.matchedCount !== 1) throw unprocessable('CYCLE_FINALIZED');
+      await audit(req.user, 'AWARDS_CHANGED', { cycleId: cycle._id, details: { before: cycle.awards.map(({ rank, title }) => ({ rank, title })), after: awards } }, session);
+    });
     ok(res);
   });
   r.get('/cycles/:id/ranking', admin, async (req, res) => {
     const cycle = await need(Cycle, { _id: req.params.id });
-    ok(res, withAwards(await resultOf(cycle), cycle.awards), { final: Boolean(cycle.finalizedAt) });
+    ok(res, withAwards(await resultOf(cycle, todayIn(config.TIME_ZONE)), cycle.awards), { final: Boolean(cycle.finalizedAt) });
   });
   r.post('/cycles/:id/finalize', admin, async (req, res) => {
     await finalize(req.user, await need(Cycle, { _id: req.params.id }), config);
@@ -91,7 +95,7 @@ function cycleRoutes(r, admin, config) {
     const cycle = await need(Cycle, { _id: req.params.id });
     if (!cycle.finalizedAt) throw conflict('NOT_FINALIZED');
     const withNames = req.query.names === 'true'; // real names only when asked for
-    const entries = withAwards(await resultOf(cycle), cycle.awards);
+    const entries = withAwards(await resultOf(cycle, todayIn(config.TIME_ZONE)), cycle.awards);
     const csv = withNames ? privateCsv(entries) : shareableCsv(await publicEntries(entries));
     await audit(req.user, 'RESULTS_EXPORTED', { cycleId: cycle._id, details: { withNames } });
     res.attachment(`salah40-cycle-${cycle.number}${withNames ? '-private' : ''}.csv`).type('text/csv').send(csv);
@@ -136,9 +140,34 @@ function oversightRoutes(r, admin) {
   });
   r.get('/audit', admin, async (req, res) => {
     const { limit, page, skip } = paging(req.query);
-    const [list, total] = await Promise.all([AuditLog.find().sort({ createdAt: -1 }).skip(skip).limit(limit).lean(), AuditLog.estimatedDocumentCount()]);
+    const filter = auditFilter(req.query);
+    const [list, total] = await Promise.all([
+      AuditLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      Object.keys(filter).length > 0 ? AuditLog.countDocuments(filter) : AuditLog.estimatedDocumentCount(),
+    ]);
     ok(res, list, { total, page, limit });
   });
+}
+
+const AUDIT_ROLES = ['ADMIN', 'MENTOR', 'PARTICIPANT', 'SYSTEM'];
+const AUDIT_OUTCOMES = ['OK', 'REFUSED'];
+
+/** Narrows the audit log by action, by who acted, or by outcome. Anything else is refused. */
+function auditFilter({ action, actorRole, outcome }) {
+  const filter = {};
+  if (action !== undefined) {
+    if (!/^[A-Z_]{1,60}$/.test(String(action))) throw badRequest('INVALID_INPUT', ['action']);
+    filter.action = String(action);
+  }
+  if (actorRole !== undefined) {
+    if (!AUDIT_ROLES.includes(actorRole)) throw badRequest('INVALID_INPUT', ['actorRole']);
+    filter.actorRole = actorRole;
+  }
+  if (outcome !== undefined) {
+    if (!AUDIT_OUTCOMES.includes(outcome)) throw badRequest('INVALID_INPUT', ['outcome']);
+    filter.outcome = outcome;
+  }
+  return filter;
 }
 
 function participantRoutes(r, admin, config) {
@@ -146,10 +175,6 @@ function participantRoutes(r, admin, config) {
   r.post('/participants/:id/consent', admin, body(schemas.consent), async (req, res) => { await recordConsent(req.user, req.params.id, req.body, config); ok(res); });
   r.put('/participants/:id/public-name', admin, body(schemas.publicName), async (req, res) => { await setPublicName(req.user, req.params.id, req.body.publicName); ok(res); });
   r.post('/enrollments', admin, body(schemas.enroll), async (req, res) => ok(res, await enrollExisting(req.user, req.body, config)));
-  r.patch('/enrollments/:id/mentor', admin, body(schemas.reassign), async (req, res) => {
-    await reassign(req.user, await need(Enrollment, { _id: req.params.id }), req.body.mentorId);
-    ok(res);
-  });
   // Deletion: preview, confirmation 1, confirmation 2
   r.post('/participants/:id/deletion', admin, async (req, res) => ok(res, await deletion.preview(req.user, req.params.id)));
   r.post('/deletions/:id/acknowledge', admin, async (req, res) => { await deletion.acknowledge(req.user, req.params.id); ok(res); });

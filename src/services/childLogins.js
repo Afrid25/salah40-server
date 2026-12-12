@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { Account, Session, User, ConsentRecord, Enrollment, Participant } from '../models/index.js';
+import { Account, Session, User, ConsentRecord, Participant } from '../models/index.js';
 import { hashPassword } from '../crypto.js';
 import { CHILD_EMAIL_DOMAIN, MENTOR_CONSENT } from '../domain/rules.js';
 import { todayIn } from '../domain/dates.js';
@@ -20,12 +20,10 @@ function assertPassword(password) {
   if (!isValid) throw badRequest('INVALID_INPUT', ['password']);
 }
 
-/** The child, for the mentor they have now. A mentor from an earlier cycle counts as a stranger. */
+/** The child, for any active mentor (see enrollmentInScope). A removed child is not found. */
 async function childOf(mentor, enrollmentId, session = null) {
   const enrollment = await enrollmentInScope(mentor, enrollmentId);
-  const latest = await Enrollment.findOne({ participantId: enrollment.participantId }).sort({ _id: -1 }).session(session);
-  const isCurrent = mentor.role === 'MENTOR' && latest.mentorId.equals(mentor._id);
-  const participant = isCurrent && await Participant.findOne({ _id: enrollment.participantId, archivedAt: null }).session(session);
+  const participant = mentor.role === 'MENTOR' && await Participant.findOne({ _id: enrollment.participantId, archivedAt: null }).session(session);
   if (!participant) throw notFound();
   return participant;
 }

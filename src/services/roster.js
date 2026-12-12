@@ -5,29 +5,15 @@ import { notFound } from '../errors.js';
 
 const key = (id) => String(id);
 const byKey = (list, field) => Map.groupBy(list, (item) => key(item[field]));
+const strip = (list = []) => list.map(({ enrollmentId: _e, _id, ...rest }) => rest);
 
-/** The day a mentor's list shows: today, or the last day once the cycle is over. */
+/** The day the list shows: today, or the last day once the cycle is over. */
 const shownDay = (cycle, today) => (today < cycle.endDate ? today : cycle.endDate);
 
-/** The latest enrollment of each participant, which decides who may see their login. */
-async function latestMentors(participantIds) {
-  const all = await Enrollment.find({ participantId: { $in: participantIds } }).sort({ _id: -1 }).select('participantId mentorId').lean();
-  const latest = new Map();
-  for (const e of all) if (!latest.has(key(e.participantId))) latest.set(key(e.participantId), e.mentorId);
-  return latest;
-}
-
-/** Usernames by participant, only for children whose current mentor is asking. A password is never read. */
-async function usernames(mentor, people) {
-  const latest = await latestMentors(people.map((p) => p._id));
-  const isCurrent = (p) => latest.get(key(p._id))?.equals(mentor._id);
-  const userIds = people.filter((p) => p.userId && isCurrent(p)).map((p) => p.userId);
-  const users = await User.find({ _id: { $in: userIds } }).select('username').lean();
-  const names = new Map(users.map((u) => [key(u._id), u.username ?? null]));
-  return (p) => {
-    if (!isCurrent(p)) return undefined; // a mentor from an earlier cycle is not told
-    return p.userId ? names.get(key(p.userId)) ?? null : null;
-  };
+/** One field of each user, by id. A password is never read. */
+async function fieldOf(userIds, field) {
+  const users = await User.find({ _id: { $in: userIds } }).select(field).lean();
+  return new Map(users.map((u) => [key(u._id), u[field] ?? null]));
 }
 
 /** One day's verified records, waiting submissions and Qaza, in the shape the attendance route uses. */
@@ -39,39 +25,90 @@ async function dayOf(enrollmentIds, date) {
     QazaRecord.find({ ...filter, originalDate: date, status: { $ne: 'VOIDED' } }).select('enrollmentId prayer status').lean(),
   ]);
   const groups = [byKey(records, 'enrollmentId'), byKey(pending, 'enrollmentId'), byKey(qazas, 'enrollmentId')];
-  const strip = (list = []) => list.map(({ enrollmentId: _e, _id, ...rest }) => rest);
   return (id) => {
     const [r, p, q] = groups.map((g) => g.get(key(id)));
     return { records: strip(r), pending: strip(p), qazas: strip(q) };
   };
 }
 
+const earliest = (dates) => dates.filter(Boolean).sort()[0] ?? null;
+
 /**
- * A mentor's own participants in one cycle, each with what their list needs: whether they have a
- * login, whether they are of campaign age, and one day's prayers. Read only.
+ * What waits for a mentor, over the whole cycle. A Qaza completion waits too; its date is the day it
+ * was sent. allVerified needs nothing waiting and at least one verified record.
  */
-export async function rosterOf(mentor, cycleId, { skip, limit }, config, now) {
-  const cycle = await Cycle.findById(cycleId).lean();
+async function reviewsOf(enrollmentIds) {
+  const filter = { enrollmentId: { $in: enrollmentIds } };
+  const [requests, qazas, verified] = await Promise.all([
+    AttendanceRequest.find({ ...filter, status: 'PENDING' }).select('enrollmentId date kind late').lean(),
+    QazaRecord.find({ ...filter, status: 'COMPLETION_PENDING' }).select('enrollmentId submittedOn').lean(),
+    PrayerRecord.distinct('enrollmentId', { ...filter, verification: 'VERIFIED' }),
+  ]);
+  const [r, q] = [byKey(requests, 'enrollmentId'), byKey(qazas, 'enrollmentId')];
+  const hasVerified = new Set(verified.map(key));
+  return (id) => {
+    const asks = r.get(key(id)) ?? [];
+    const completions = q.get(key(id)) ?? [];
+    return {
+      pendingCount: asks.length,
+      pendingQazaCount: completions.length,
+      oldestPendingDate: earliest([...asks.map((a) => a.date), ...completions.map((c) => c.submittedOn)]),
+      hasLate: asks.some((a) => a.late),
+      hasQaza: completions.length > 0 || asks.some((a) => a.kind === 'QAZA'),
+      allVerified: asks.length + completions.length === 0 && hasVerified.has(key(id)),
+    };
+  };
+}
+
+/** How many participants in the cycle have anything waiting: the number on the Verify tab. */
+async function waitingIn(cycleId) {
+  const enrollmentId = { $in: await Enrollment.distinct('_id', { cycleId }) };
+  const [asks, completions] = await Promise.all([
+    AttendanceRequest.distinct('enrollmentId', { status: 'PENDING', enrollmentId }),
+    QazaRecord.distinct('enrollmentId', { status: 'COMPLETION_PENDING', enrollmentId }),
+  ]);
+  return new Set([...asks, ...completions].map(key)).size;
+}
+
+/**
+ * Everyone enrolled in one cycle, for any active mentor (owner decision, 2026-12-12), each with what
+ * the lists need: who added them, whether they have a login, whether they are of campaign age, one
+ * day's prayers and what waits for review. Read only; never a password or a birth date.
+ * With an enrollment id instead of a cycle, the same for that one participant, in their cycle.
+ */
+export async function rosterOf({ cycleId, enrollmentId }, { skip, limit }, config, now) {
+  const one = enrollmentId && await Enrollment.findById(enrollmentId).select('cycleId').lean();
+  if (enrollmentId && !one) throw notFound();
+  const cycle = await Cycle.findById(one ? one.cycleId : cycleId).lean();
   if (!cycle) throw notFound();
-  const filter = { mentorId: mentor._id, cycleId: cycle._id };
-  const [enrollments, total] = await Promise.all([
-    Enrollment.find(filter).sort({ _id: -1 }).skip(skip).limit(limit).select('participantId').lean(),
+  const filter = { cycleId: cycle._id, ...(one && { _id: one._id }) };
+  const [enrollments, total, waiting] = await Promise.all([
+    Enrollment.find(filter).sort({ _id: -1 }).skip(skip).limit(limit).select('participantId mentorId').lean(),
     Enrollment.countDocuments(filter),
+    waitingIn(cycle._id),
   ]);
   const people = await Participant.find({ _id: { $in: enrollments.map((e) => e.participantId) } })
     .select('displayName code consentStatus archivedAt birthDate userId').lean();
+  const ids = enrollments.map((e) => e._id);
   const date = shownDay(cycle, todayIn(config.TIME_ZONE, now));
-  const [usernameOf, day] = await Promise.all([usernames(mentor, people), dayOf(enrollments.map((e) => e._id), date)]);
+  const [logins, adders, day, reviews] = await Promise.all([
+    fieldOf(people.map((p) => p.userId).filter(Boolean), 'username'),
+    fieldOf(enrollments.map((e) => e.mentorId), 'name'),
+    dayOf(ids, date),
+    reviewsOf(ids),
+  ]);
   const person = new Map(people.map((p) => [key(p._id), p]));
   const list = enrollments.map((e) => {
     const p = person.get(key(e.participantId));
     return {
       _id: e._id,
       participant: { displayName: p.displayName, code: p.code, consentStatus: p.consentStatus, archived: Boolean(p.archivedAt) },
+      addedBy: adders.get(key(e.mentorId)) ?? null,
       eligible: accountTypeFor(p.birthDate, cycle.startDate) === 'CAMPAIGN',
-      username: usernameOf(p),
+      username: p.userId ? logins.get(key(p.userId)) ?? null : null,
       day: day(e._id),
+      review: reviews(e._id),
     };
   });
-  return { list, total, date };
+  return { list, total, date, waiting };
 }

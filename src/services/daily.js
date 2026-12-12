@@ -1,6 +1,6 @@
 import { Cycle } from '../models/index.js';
 import { addDays, todayIn } from '../domain/dates.js';
-import { rollCycles } from './cycles.js';
+import { fixStartedRules, rollCycles } from './cycles.js';
 import { finalize, itemsPending } from './results.js';
 
 /** Someone else finished it first, or something still waits for a person. */
@@ -22,6 +22,7 @@ async function finalizeEnded(config, now) {
  */
 export async function catchUp(config, now = new Date()) {
   await rollCycles(now);
+  await fixStartedRules(todayIn(config.TIME_ZONE, now));
   await finalizeEnded(config, now);
 }
 

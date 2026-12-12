@@ -169,15 +169,13 @@ describe('the mentor registry', () => {
     expect(await revoke(child.user.id), 404);
     expect(await revoke(admin.user.id), 404);
   });
-  test('it counts the children who need a new mentor, and they can be moved', async () => {
+  test('after a revocation the children need nothing: every other mentor already serves them', async () => {
     const other = await makeUser(w.url, 'MENTOR');
     await revoke();
-    assert.equal((await listed(mentor.user.email)).children, 1);
-    const path = `/admin/enrollments/${child.enrollment.id}/mentor`;
-    expect(await admin.api.patch(path, { mentorId: mentor.user.id }), 422, 'MENTOR_NOT_ACTIVE');
-    expect(await admin.api.patch(path, { mentorId: other.user.id }), 200);
+    assert.equal((await listed(mentor.user.email)).children, undefined);
+    expect(await admin.api.patch(`/admin/enrollments/${child.enrollment.id}/mentor`, { mentorId: other.user.id }), 404); // no reassigning
     expect(await other.api.post(attendance(), entry()), 200);
-    assert.equal((await listed(mentor.user.email)).children, 0);
+    expect(await mentor.api.post(attendance(), entry({ prayer: 'ASR' })), 401);
   });
 });
 

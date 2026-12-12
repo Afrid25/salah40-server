@@ -205,17 +205,15 @@ describe("children's logins", () => {
     assert.equal(await Account.countDocuments({ providerId: 'credential' }), 1);
     assert.equal(await ConsentRecord.countDocuments(), 1);
   });
-  test('only the mentor the child has now', async () => {
+  test('any mentor, never the Admin or a child; any cycle of theirs', async () => {
     const boss = await makeUser(w.url, 'ADMIN');
-    for (const who of [other, boss, child]) {
-      await assert.rejects(create({}, who), /NOT_FOUND/);
-    }
-    await create();
-    for (const who of [other, boss, child]) await assert.rejects(reset(NEW_PASSWORD, who), /NOT_FOUND/);
+    for (const who of [boss, child]) await assert.rejects(create({}, who), /NOT_FOUND/);
+    await create({}, other); // not the one who added the child
+    for (const who of [boss, child]) await assert.rejects(reset(NEW_PASSWORD, who), /NOT_FOUND/);
     const later = await makeCycle(-3);
     await Enrollment.create({ participantId: child.participant._id, cycleId: later._id, mentorId: other.user._id, enrolledOn: later.startDate });
-    await assert.rejects(reset(), /NOT_FOUND/); // the mentor of an earlier cycle
-    assert.equal((await childSignIn('rahim.1')).status, 200);
+    await reset(); // from the earlier cycle's page too
+    assert.equal((await childSignIn('rahim.1', NEW_PASSWORD)).status, 200);
   });
   test('an archived child gets no login', async () => {
     await Participant.updateOne({ _id: child.participant._id }, { archivedAt: new Date() });

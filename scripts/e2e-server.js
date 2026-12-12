@@ -3,7 +3,7 @@ import '../test/fakeGoogle.js';
 import express from 'express';
 import { startWorld } from '../test/helpers.js';
 import { createApp } from '../src/app.js';
-import { addDays } from '../src/domain/dates.js';
+import { addDays, diffDays, todayIn } from '../src/domain/dates.js';
 import { Cycle, Enrollment, PrayerRecord, QazaRecord } from '../src/models/index.js';
 import { setAdmin } from '../src/services/admins.js';
 import { rollCycles } from '../src/services/cycles.js';
@@ -28,10 +28,26 @@ async function age() {
   await rollCycles();
 }
 
+/**
+ * As if one participant had joined `days` days ago, so tests can send late entries. Their cycle
+ * starts earlier too when it must; it stays the one running.
+ */
+async function backdate({ enrollmentId, days }) {
+  const enrollment = await Enrollment.findById(enrollmentId);
+  const enrolledOn = addDays(todayIn(config.TIME_ZONE), -days);
+  const cycle = await Cycle.findById(enrollment.cycleId);
+  if (cycle.startDate > enrolledOn) {
+    const shift = diffDays(cycle.startDate, enrolledOn);
+    await Cycle.updateOne({ _id: cycle._id }, { startDate: enrolledOn, endDate: addDays(cycle.endDate, shift) });
+  }
+  await Enrollment.updateOne({ _id: enrollment._id }, { enrolledOn });
+}
+
 const { config } = await startWorld({ APP_ORIGIN: process.env.APP_ORIGIN ?? 'http://localhost:3100', PROXY_SECRET: process.env.PROXY_SECRET ?? '' });
 await setAdmin({ email: 'admin@example.com', name: 'Admin' }, config);
 const app = express();
 app.get('/api/e2e/outbox', (_req, res) => res.json(outbox));
 app.post('/api/e2e/age', async (_req, res) => { await age(); res.json({}); });
+app.post('/api/e2e/backdate', express.json(), async (req, res) => { await backdate(req.body); res.json({}); });
 app.use(createApp({ config }));
 app.listen(4100, '127.0.0.1');

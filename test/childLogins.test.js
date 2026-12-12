@@ -1,7 +1,7 @@
 // The routes a mentor uses for a child's login. The rules behind them are tested in identity.test.js.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { Account, AuditLog, ConsentRecord, Enrollment, MentorAuthorization, Participant, User } from '../src/models/index.js';
+import { Account, AuditLog, ConsentRecord, Enrollment, MentorAuthorization, Participant, Session, User } from '../src/models/index.js';
 import { Client, makeCycle, makeParticipant, makeUser, PASSWORD, startWorld } from './helpers.js';
 
 const NEW_PASSWORD = 'another password';
@@ -44,8 +44,8 @@ describe("creating a child's login", () => {
     assert.equal((await c.get('/me')).data.role, 'PARTICIPANT');
     assert.equal((await ConsentRecord.findOne()).method, 'MENTOR_CONFIRMED');
   });
-  test('only the mentor the child has now, and only for their own', async () => {
-    for (const [who, status] of [[other, 404], [admin, 403], [sibling, 403], [{ api: new Client(w.url) }, 401]]) {
+  test('any active mentor, but not the Admin, a child or a visitor', async () => {
+    for (const [who, status] of [[admin, 403], [sibling, 403], [{ api: new Client(w.url) }, 401]]) {
       expect(await who.api.get(at()), status);
       expect(await create({}, who), status);
       expect(await reset(NEW_PASSWORD, who), status);
@@ -54,18 +54,20 @@ describe("creating a child's login", () => {
     expect(await mentor.api.post('/enrollments/nonsense/login', login), 404);
     expect(await mentor.api.post('/enrollments/0123456789abcdef01234567/login', login), 404);
   });
-  test('a reassigned child belongs to the new mentor at once', async () => {
+  test('a mentor who did not add the child can see the login and reset it, and is audited', async () => {
     expect(await create(), 200);
-    expect(await admin.api.patch(`/admin/enrollments/${child.enrollment.id}/mentor`, { mentorId: other.user.id }), 200);
-    expect(await mentor.api.get(at()), 404);
-    expect(await reset(), 404);
+    assert.deepEqual((await other.api.get(at())).data, { username: 'blue.falcon' });
+    expect(await new Client(w.url).childSignIn('blue.falcon'), 200);
+    const { userId } = await Participant.findById(child.participant._id);
     expect(await reset(NEW_PASSWORD, other), 200);
+    assert.equal(await Session.countDocuments({ userId }), 0); // signed out
+    expect(await signIn(NEW_PASSWORD), 200);
+    assert.ok(await AuditLog.exists({ action: 'CHILD_PASSWORD_RESET', actorId: other.user._id, targetId: child.participant.id }));
   });
-  test('a mentor of an earlier cycle is a stranger', async () => {
-    const later = await makeCycle(-3);
-    await Enrollment.create({ participantId: child.participant._id, cycleId: later._id, mentorId: other.user._id, enrolledOn: later.startDate });
-    expect(await mentor.api.get(at()), 404);
-    expect(await create(), 404);
+  test('a suspended mentor can do nothing', async () => {
+    await MentorAuthorization.updateOne({ userId: other.user._id }, { status: 'SUSPENDED' });
+    await User.updateOne({ _id: other.user._id }, { status: 'SUSPENDED' });
+    expect(await create({}, other), 401);
     await nothingMade();
   });
   test('a revoked mentor can do nothing', async () => {

@@ -2,9 +2,13 @@ import { PRAYERS } from './rules.js';
 
 /**
  * Ranking rules, isolated here so the formula can change without touching
- * attendance or campaign code. Version 2, confirmed by the owner on 2026-12-11.
+ * attendance or campaign code. Each cycle keeps the version in force when it started,
+ * so a later change never reaches a running or finished cycle.
  */
-export const RANKING_RULES_VERSION = 2;
+
+/** Records must be verified, on time, in a mosque and in congregation. */
+export const qualifies = (r) =>
+  r.kind === 'ON_TIME' && r.verification === 'VERIFIED' && r.location === 'MOSQUE' && r.congregation === true;
 
 /** Compared in this order, higher first. Nothing else may affect rank. */
 export const RANKING_CRITERIA = Object.freeze([
@@ -13,13 +17,27 @@ export const RANKING_CRITERIA = Object.freeze([
   'fajrIshaMosqueCount',
 ]);
 
-/** Records must be verified, on time, in a mosque and in congregation. */
-export const qualifies = (r) =>
-  r.kind === 'ON_TIME' && r.verification === 'VERIFIED' && r.location === 'MOSQUE' && r.congregation === true;
+/**
+ * Every version ever used. Add a new one with a higher number; never edit or remove an old one,
+ * as cycles still refer to it. Version 2 was confirmed by the owner on 2026-12-11.
+ */
+export const RULE_SETS = new Map([
+  [2, Object.freeze({ qualifies, criteria: RANKING_CRITERIA })],
+]);
 
-export function rankingMetrics(records) {
+/** The newest version: what a cycle starting now is given. */
+export const currentRulesVersion = () => Math.max(...RULE_SETS.keys());
+
+function rulesFor(version) {
+  const rules = RULE_SETS.get(version);
+  if (!rules) throw new Error(`Unknown ranking rules version ${version}`);
+  return rules;
+}
+
+export function rankingMetrics(records, version = currentRulesVersion()) {
+  const { qualifies: counts } = rulesFor(version);
   // A set of date+prayer guarantees one prayer is never counted twice.
-  const slots = new Set(records.filter(qualifies).map((r) => `${r.date}|${r.prayer}`));
+  const slots = new Set(records.filter(counts).map((r) => `${r.date}|${r.prayer}`));
   const byDay = new Map();
   let fajrIsha = 0;
   for (const slot of slots) {
@@ -35,9 +53,10 @@ export function rankingMetrics(records) {
 }
 
 /** Dense ranking: 1, 1, 1, 2, 3. Equal metrics always share a rank. */
-export function denseRank(entries) {
+export function denseRank(entries, version = currentRulesVersion()) {
+  const { criteria } = rulesFor(version);
   const compare = (a, b) => {
-    for (const key of RANKING_CRITERIA) if (a[key] !== b[key]) return b[key] - a[key];
+    for (const key of criteria) if (a[key] !== b[key]) return b[key] - a[key];
     return 0;
   };
   let rank = 0;

@@ -38,7 +38,6 @@ export const schemas = {
   }),
   participant: z.strictObject({ displayName: name, birthDate: date, cycleId: id, mentorId: id.optional(), confirmNotDuplicate: z.boolean().optional() }),
   enroll: z.strictObject({ participantId: id, cycleId: id, mentorId: id }),
-  reassign: z.strictObject({ mentorId: id }),
   attendance: noHomeCongregation(z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('ON_TIME'), date, prayer, ...placed, requestKey: z.uuid() }),
     z.strictObject({ kind: z.literal('QAZA'), date, prayer, requestKey: z.uuid() }),
@@ -47,6 +46,7 @@ export const schemas = {
     .refine((v) => v.decision === 'ACCEPTED' || v.reason, { path: ['reason'] }),
   qazaComplete: z.strictObject({ completedOn: date }),
   qazaReview: z.strictObject({ accepted: z.boolean() }),
+  approveDay: z.strictObject({ date, requestIds: z.array(id).min(1).max(20) }),
   flag: z.strictObject({ reason }),
   decide: z.strictObject({ outcome: z.enum(['UPHELD', 'UNCLEAR', 'WRONG']), reason }),
   correct: noHomeCongregation(z.discriminatedUnion('action', [

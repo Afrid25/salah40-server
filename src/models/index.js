@@ -102,6 +102,8 @@ export const Cycle = make('Cycle', {
   startDate: req(String),
   endDate: req(String),
   awards: [{ _id: false, rank: Number, title: String }],
+  // The ranking rules in force when the cycle started; unset until then.
+  rulesVersion: Number,
   finalizedAt: Date,
 }, [[{ seriesId: 1, number: 1 }, { unique: true }]]);
 
@@ -162,7 +164,7 @@ export const QazaRecord = make('QazaRecord', {
   submittedOn: String,
   submittedBy: id('User'),
   verifiedBy: id('User'),
-}, [[{ enrollmentId: 1, originalDate: 1, prayer: 1 }, { unique: true }]]);
+}, [[{ enrollmentId: 1, originalDate: 1, prayer: 1 }, { unique: true }], [{ status: 1, enrollmentId: 1 }]]);
 
 export const Milestone = make('Milestone', {
   enrollmentId: { ...id('Enrollment'), required: true },
@@ -210,4 +212,4 @@ export const AuditLog = make('AuditLog', {
   targetId: String,
   reason: String,
   details: Schema.Types.Mixed, // codes and IDs only; never names, emails or secrets
-}, [[{ createdAt: -1 }], [{ targetId: 1, createdAt: -1 }]]);
+}, [[{ createdAt: -1 }], [{ targetId: 1, createdAt: -1 }], [{ action: 1, createdAt: -1 }]]);

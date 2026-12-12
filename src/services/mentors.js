@@ -1,4 +1,4 @@
-import { Account, Enrollment, MentorAuthorization, Session, User } from '../models/index.js';
+import { Account, MentorAuthorization, Session, User } from '../models/index.js';
 import { conflict, notFound } from '../errors.js';
 import { audit, inTx } from './audit.js';
 
@@ -45,7 +45,7 @@ export async function changeAccess(admin, userId, change, reason) {
   });
 }
 
-/** The registry, for the Admin. `children` counts those who would need a new mentor. */
+/** The registry, for the Admin. Every mentor serves every child, so none is left without one. */
 export async function listMentors({ skip, limit }) {
   const [list, total] = await Promise.all([
     MentorAuthorization.find().sort({ email: 1 }).skip(skip).limit(limit).populate('userId', 'name').lean(),
@@ -53,15 +53,11 @@ export async function listMentors({ skip, limit }) {
   ]);
   const ids = list.map((a) => a.userId._id);
   const joined = new Set((await Account.distinct('userId', { userId: { $in: ids }, providerId: 'google' })).map(String));
-  const counts = await Enrollment.aggregate([
-    { $match: { mentorId: { $in: ids }, closedAt: null } }, { $group: { _id: '$mentorId', n: { $sum: 1 } } },
-  ]);
-  const children = new Map(counts.map((c) => [String(c._id), c.n]));
   return {
     total,
     list: list.map((a) => ({
       _id: a.userId._id, name: a.userId.name, email: a.email, authorization: a.status,
-      authorizedAt: a.authorizedAt, hasSignedIn: joined.has(String(a.userId._id)), children: children.get(String(a.userId._id)) ?? 0,
+      authorizedAt: a.authorizedAt, hasSignedIn: joined.has(String(a.userId._id)),
     })),
   };
 }
