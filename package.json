@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
+    "build": "node scripts/check-build.js",
     "reset-data": "node scripts/reset-data.js",
     "set-admin": "node scripts/set-admin.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
