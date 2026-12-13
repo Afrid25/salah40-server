@@ -1,7 +1,7 @@
-// Ranking precedence, consent and children's privacy.
+// Ranking precedence, taking part without a consent record (BR-62), and children's privacy.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { AttendanceRequest, AuditLog, ConsentRecord, Cycle, Enrollment, MentorAuthorization, Participant, PrayerRecord, Session, User } from '../src/models/index.js';
+import { AuditLog, ConsentRecord, Cycle, Enrollment, MentorAuthorization, Participant, PrayerRecord, User } from '../src/models/index.js';
 import { PRAYERS } from '../src/domain/rules.js';
 import { addDays, cycleEnd } from '../src/domain/dates.js';
 import { finalize } from '../src/services/results.js';
@@ -27,9 +27,12 @@ const expect = (res, status, code) => {
   if (code) assert.equal(res.code, code);
   return res;
 };
-const GRANT = { status: 'GRANTED', method: 'PAPER_FORM', consentDate: today(), verified: true };
-const WITHDRAW = { status: 'WITHDRAWN', reason: 'Parent asked' };
-const consent = (data, c = child) => admin.api.post(`/admin/participants/${c.participant.id}/consent`, data);
+/** The Admin's two-step deletion, which archives: how a guardian's objection is handled now. */
+const remove = async (c = child) => {
+  const { id } = (await admin.api.post(`/admin/participants/${c.participant.id}/deletion`)).data;
+  await admin.api.post(`/admin/deletions/${id}/acknowledge`);
+  expect(await admin.api.post(`/admin/deletions/${id}/execute`, { phrase: 'DELETE', reason: 'Guardian objected' }), 200);
+};
 const save = (c, slots) => PrayerRecord.insertMany(slots.map(([date, prayer]) => ({
   enrollmentId: c.enrollment._id, date, prayer, kind: 'ON_TIME', location: 'MOSQUE', congregation: true, verification: 'VERIFIED',
   source: 'MENTOR', submittedBy: mentor.user._id, verifiedBy: mentor.user._id, submittedOn: date, late: false,
@@ -106,74 +109,68 @@ describe('Qaza deadline', () => {
   });
 });
 
-describe('consent', () => {
+describe('consent is not required (BR-62)', () => {
   const born = () => `${Number(cycle.startDate.slice(0, 4)) - 10}-01-01`;
-  const register = async () => (await mentor.api.post('/participants', { displayName: 'New Child', birthDate: born(), cycleId: cycle.id })).data;
-
-  test('a new child cannot take part in anything until consent is recorded', async () => {
-    const { id, enrollmentId } = await register();
-    const path = `/enrollments/${enrollmentId}/attendance`;
-    expect(await mentor.api.post(path, entry()), 422, 'CONSENT_REQUIRED');
-    const next = await makeCycle(-3);
-    expect(await admin.api.post('/admin/enrollments', { participantId: id, cycleId: next.id, mentorId: mentor.user.id }), 422, 'CONSENT_REQUIRED');
-    assert.equal(await PrayerRecord.countDocuments() + await AttendanceRequest.countDocuments(), 0);
-    expect(await admin.api.post(`/admin/participants/${id}/consent`, GRANT), 200);
-    expect(await mentor.api.post(path, entry()), 200);
-  });
-  test('only an Admin can record it; mentors and children cannot', async () => {
-    const { id } = await register();
-    for (const p of [mentor, child]) {
-      expect(await p.api.post(`/admin/participants/${id}/consent`, GRANT), 403);
-      expect(await p.api.get(`/admin/participants/${id}/consent`), 403);
+  /** As saved before BR-62: no consent field at all, an unknown PENDING, or WITHDRAWN with a ConsentRecord. */
+  const LEGACY = { missing: { $unset: { consentStatus: 1 } }, pending: { $set: { consentStatus: 'PENDING' } }, withdrawn: { $set: { consentStatus: 'WITHDRAWN' } } };
+  const legacy = async (kind, c) => {
+    await Participant.collection.updateOne({ _id: c.participant._id }, LEGACY[kind]);
+    if (kind === 'withdrawn') {
+      await ConsentRecord.create({ participantId: c.participant._id, status: 'WITHDRAWN', reason: 'Parent asked', recordedBy: admin.user._id });
+      await User.updateOne({ _id: c.user._id }, { status: 'SUSPENDED' }); // what a withdrawal did to the login
     }
-    expect(await new Client(w.url).post(`/admin/participants/${id}/consent`, GRANT), 401);
-    assert.equal((await Participant.findById(id)).consentStatus, 'NONE');
+    return c;
+  };
+  const stored = async () => (await Participant.collection.find({}, { projection: { consentStatus: 1 } }).sort({ _id: 1 }).toArray()).map((p) => p.consentStatus ?? 'missing');
+
+  test('children without consent are recorded, report, sign in, are reviewed and are ranked; their history is left alone', async () => {
+    const children = [await legacy('missing', child), await legacy('pending', await makeParticipant(w.url, mentor, cycle)), await legacy('withdrawn', await makeParticipant(w.url, mentor, cycle))];
+    const before = await stored();
+    for (const [i, c] of children.entries()) {
+      expect(await signIn(w.url, c.user).then((api) => api.get('/cycles')), 200);
+      expect(await new Client(w.url).childSignIn(c.user.username), 200);
+      expect(await mentor.api.post(`${at(c)}/attendance`, entry({ prayer: PRAYERS[i] })), 200);
+      const own = expect(await c.api.post(`${at(c)}/attendance`, entry({ prayer: 'ISHA' })), 200);
+      assert.equal(own.data.status, 'PENDING');
+      expect(await mentor.api.post(`/requests/${own.data.id}/review`, { decision: 'ACCEPTED' }), 200);
+      expect(await admin.api.put(`/admin/participants/${c.participant.id}/public-name`, { publicName: `Falcon ${i}` }), 200);
+    }
+    const seen = (await mentor.api.get(`/cycles/${cycle.id}/top`)).data.map((e) => e.label).sort();
+    assert.deepEqual(seen, ['Falcon 0', 'Falcon 1', 'Falcon 2']);
+    expect(await admin.api.put(`/admin/participants/${child.participant.id}/public-name`, { publicName: null }), 200);
+    assert.ok((await mentor.api.get(`/cycles/${cycle.id}/top`)).data.some((e) => e.label === child.participant.publicCode));
+    assert.equal(await PrayerRecord.countDocuments({ verification: 'VERIFIED' }), 6);
+    assert.deepEqual(await stored(), before);
+    assert.deepEqual(before, ['missing', 'PENDING', 'WITHDRAWN']);
+    assert.equal(await ConsentRecord.countDocuments(), 1);
+    assert.equal(await AuditLog.countDocuments({ action: /^CONSENT_/ }), 0);
   });
-  test('it must be checked, dated, and free of guardian details', async () => {
-    const { id } = await register();
-    const path = `/admin/participants/${id}/consent`;
-    for (const bad of [{ ...GRANT, verified: false }, { ...GRANT, consentDate: undefined }, { ...GRANT, method: 'PHONE' }, { ...GRANT, method: 'MENTOR_CONFIRMED' }, { ...GRANT, guardianName: 'X' }]) expect(await admin.api.post(path, bad), 400);
-    expect(await admin.api.post(path, { ...GRANT, consentDate: addDays(today(), 1) }), 422, 'DATE_NOT_ALLOWED');
-    expect(await admin.api.post(path, WITHDRAW), 409, 'CONSENT_UNCHANGED');
-    expect(await admin.api.post(path, GRANT), 200);
-    expect(await admin.api.post(path, GRANT), 409, 'CONSENT_UNCHANGED');
+  test('a new child takes part, gets a login without any tick, and can be enrolled again', async () => {
+    const { id, enrollmentId } = (await mentor.api.post('/participants', { displayName: 'New Child', birthDate: born(), cycleId: cycle.id })).data;
+    await Participant.collection.updateOne({ _id: Participant.castObject({ _id: id })._id }, { $set: { consentStatus: 'PENDING' } });
+    expect(await mentor.api.post(`/enrollments/${enrollmentId}/attendance`, entry()), 200);
+    expect(await mentor.api.post(`/enrollments/${enrollmentId}/login`, { username: 'new.heron', password: 'correct horse battery' }), 200);
+    expect(await new Client(w.url).childSignIn('new.heron', 'correct horse battery'), 200);
+    const next = await makeCycle(-3);
+    expect(await admin.api.post('/admin/enrollments', { participantId: id, cycleId: next.id, mentorId: mentor.user.id }), 200);
+    assert.equal(await ConsentRecord.countDocuments(), 0);
   });
-  test('withdrawal stops everything at once, keeps the history and can be reversed', async () => {
-    await save(child, [[today(), 'FAJR']]);
-    expect(await child.api.post(`${at()}/attendance`, entry({ prayer: 'ASR' })), 200);
-    expect(await consent({ status: 'WITHDRAWN' }), 400); // a reason is required
-    expect(await consent(WITHDRAW), 200);
+  test('an older page that still sends the consent tick is not refused', async () => {
+    const { enrollmentId } = (await mentor.api.post('/participants', { displayName: 'Karim Old', birthDate: born(), cycleId: cycle.id })).data;
+    expect(await mentor.api.post(`/enrollments/${enrollmentId}/login`, { username: 'old.page', password: 'correct horse battery', consent: true }), 200);
+    assert.equal(await ConsentRecord.countDocuments(), 0);
+  });
+  test('the consent routes are gone; a guardian objection is an archive, which still ends everything', async () => {
+    for (const method of ['GET', 'POST']) expect(await admin.api.call(method, `/admin/participants/${child.participant.id}/consent`, method === 'POST' ? { status: 'GRANTED' } : undefined), 404);
+    await remove();
     expect(await child.api.get('/cycles'), 401);
     expect(await new Client(w.url).childSignIn(child.user.username), 403, 'ACCESS_ENDED');
-    assert.equal(await Session.countDocuments({ userId: child.user._id }), 0);
-    expect(await mentor.api.post(`${at()}/attendance`, entry({ prayer: 'ISHA' })), 422, 'CONSENT_REQUIRED');
-    const [pending] = (await mentor.api.get('/requests')).data;
-    expect(await mentor.api.post(`/requests/${pending._id}/review`, { decision: 'ACCEPTED' }), 422, 'CONSENT_REQUIRED');
-    expect(await mentor.api.post(`/requests/${pending._id}/review`, { decision: 'REJECTED', reason: 'Withdrawn' }), 200);
-    assert.equal(await PrayerRecord.countDocuments(), 1);
-    expect(await consent(GRANT), 200);
-    expect(await signIn(w.url, child.user).then((c) => c.get('/cycles')), 200);
-    const history = (await admin.api.get(`/admin/participants/${child.participant.id}/consent`)).data;
-    assert.deepEqual(history.map((h) => [h.status, h.recordedBy]), [['WITHDRAWN', admin.user.id], ['GRANTED', admin.user.id]]);
-    assert.equal(await AuditLog.countDocuments({ action: /^CONSENT_/, actorId: admin.user._id }), 2);
-  });
-  test('restoring a deleted child does not bring back a login without consent', async () => {
-    const { id } = (await admin.api.post(`/admin/participants/${child.participant.id}/deletion`)).data;
-    await admin.api.post(`/admin/deletions/${id}/acknowledge`);
-    await admin.api.post(`/admin/deletions/${id}/execute`, { phrase: 'DELETE', reason: 'Asked' });
-    expect(await consent(WITHDRAW), 200);
-    expect(await consent(GRANT), 409); // not while deleted
+    expect(await mentor.api.post(`${at()}/attendance`, entry()), 404);
     expect(await admin.api.post(`/admin/participants/${child.participant.id}/restore`, { reason: 'Mistake' }), 200);
-    assert.equal((await User.findById(child.user._id)).status, 'SUSPENDED');
+    assert.equal((await User.findById(child.user._id)).status, 'ACTIVE');
+    expect(await new Client(w.url).childSignIn(child.user.username), 200);
   });
-  test('entries racing a withdrawal are saved before it or refused', async () => {
-    const results = await Promise.all([...PRAYERS.map((prayer) => mentor.api.post(`${at()}/attendance`, entry({ prayer }))), consent(WITHDRAW)]);
-    expect(results.at(-1), 200);
-    const saved = results.slice(0, -1).filter((r) => r.status === 200).length;
-    assert.equal(await PrayerRecord.countDocuments(), saved);
-    expect(await mentor.api.post(`${at()}/attendance`, entry({ date: addDays(today(), -1) })), 422, 'CONSENT_REQUIRED');
-  });
-  test('consent never unlocks registration while it is switched off', async () => {
+  test('registration stays behind its switch', async () => {
     const c = new Client(await w.with({ MINOR_REGISTRATION_ENABLED: false }), admin.api.cookie);
     expect(await c.post('/participants', { displayName: 'A', birthDate: born(), cycleId: cycle.id, mentorId: mentor.user.id }), 422, 'MINOR_REGISTRATION_DISABLED');
   });
@@ -201,15 +198,15 @@ describe("children's privacy", () => {
     expect(await nickname(null), 200);
     assert.equal((await top(child))[0].label, child.participant.publicCode);
   });
-  test('withdrawn consent hides a child at once, without moving anyone else', async () => {
+  test('a deleted child is hidden at once, without moving anyone else', async () => {
     const friend = await makeParticipant(w.url, mentor, cycle);
     await save(child, [[today(), 'FAJR'], [today(), 'ASR']]);
     await save(friend, [[today(), 'FAJR']]);
     await nickname('Falcon');
     assert.equal((await top(friend)).length, 2);
-    await consent(WITHDRAW);
+    await remove();
     assert.deepEqual((await top(friend)).map((t) => [t.rank, t.mine]), [[2, true]]);
-    expect(await nickname('Falcon'), 422, 'CONSENT_REQUIRED');
+    expect(await nickname('Falcon'), 404);
   });
   test('the shareable file has no names or figures; the private one does, and both are logged', async () => {
     await ended();
@@ -222,7 +219,7 @@ describe("children's privacy", () => {
     assert.ok(named.includes(child.participant.displayName));
     assert.deepEqual((await AuditLog.find({ action: 'RESULTS_EXPORTED' }).sort({ createdAt: 1 })).map((a) => a.details.withNames), [false, true]);
     for (const p of [mentor, child]) expect(await p.api.get(path), 403);
-    await consent(WITHDRAW);
+    await remove();
     assert.ok(!(await admin.api.get(path)).text.includes(child.participant.publicCode));
   });
   test('birth dates never leave the server', async () => {
@@ -272,11 +269,4 @@ describe("children's privacy", () => {
       for (const p of [mentor, child]) assert.equal((await p.api.call(method, path, method === 'GET' ? undefined : {})).status, 403, `${method} ${path}`);
     }
   });
-});
-
-test('consent history and withdrawal survive in the database unchanged', async () => {
-  await consent(WITHDRAW);
-  await consent(GRANT);
-  const [first, second] = await ConsentRecord.find().sort({ createdAt: 1 }).lean();
-  assert.deepEqual([first.reason, second.method, second.consentDate], ['Parent asked', 'PAPER_FORM', today()]);
 });

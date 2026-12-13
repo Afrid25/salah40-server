@@ -73,7 +73,7 @@ function enrollmentRoutes(r, config) {
     const scope = req.user.role === 'PARTICIPANT' ? { participantId: req.user.participantId } : {};
     const filter = { ...scope, ...(cycleId && { cycleId: String(cycleId) }) };
     const [list, total] = await Promise.all([
-      Enrollment.find(filter).sort({ _id: -1 }).skip(skip).limit(limit).select('-writes').populate('participantId', 'code displayName archivedAt consentStatus publicName publicCode').lean(),
+      Enrollment.find(filter).sort({ _id: -1 }).skip(skip).limit(limit).select('-writes').populate('participantId', 'code displayName archivedAt publicName publicCode').lean(),
       Enrollment.countDocuments(filter),
     ]);
     const complete = withLinks(list, 'participantId');
@@ -83,7 +83,7 @@ function enrollmentRoutes(r, config) {
   const scoped = (req) => enrollmentInScope(req.user, req.params.id);
   r.get('/enrollments/:id/progress', people, async (req, res) => {
     const enrollment = await scoped(req);
-    const person = await Participant.findById(enrollment.participantId).select('displayName code consentStatus').lean();
+    const person = await Participant.findById(enrollment.participantId).select('displayName code').lean();
     const adder = isStaff(req.user) && await User.findById(enrollment.mentorId).select('name').lean();
     ok(res, { person, ...(adder && { addedBy: adder.name }), ...(await progressOf(enrollment, config)) });
   });

@@ -78,10 +78,10 @@ export const topThree = (entries) => entries.filter((e) => e.rank <= 3 && e.onTi
 
 /**
  * What other people may be told: a rank and an approved nickname or neutral code. Never a real name,
- * login code or figure. Read fresh, so withdrawn consent or deletion hides someone at once.
+ * login code or figure. Read fresh, so deletion hides someone at once.
  */
 export async function publicEntries(entries) {
-  const visible = { _id: { $in: entries.map((e) => e.participantId) }, archivedAt: null, consentStatus: 'GRANTED' };
+  const visible = { _id: { $in: entries.map((e) => e.participantId) }, archivedAt: null };
   const people = await Participant.find(visible).select('publicName publicCode').lean();
   const labels = new Map(people.map((p) => [String(p._id), p.publicName ?? p.publicCode]));
   return entries.filter((e) => labels.has(e.participantId)).map((e) => ({ ...e, label: labels.get(e.participantId) }));

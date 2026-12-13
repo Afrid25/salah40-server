@@ -1,4 +1,4 @@
-import { ConsentRecord, Cycle, Enrollment, Participant, Session, User } from '../models/index.js';
+import { Cycle, Enrollment, Participant, User } from '../models/index.js';
 import { accountTypeFor } from '../domain/rules.js';
 import { cycleState, todayIn } from '../domain/dates.js';
 import { conflict, notFound, unprocessable } from '../errors.js';
@@ -28,7 +28,7 @@ const enrollmentFor = (participant, cycle, mentorId, today) => ({
 });
 
 export async function createParticipant(actor, input, config, now) {
-  // Real children must not be registered before consent rules are approved (OQ-07).
+  // A switch the owner may turn off to stop new registrations.
   if (!config.MINOR_REGISTRATION_ENABLED) throw unprocessable('MINOR_REGISTRATION_DISABLED');
   const today = todayIn(config.TIME_ZONE, now);
   const cycle = await openCycle(input.cycleId, today);
@@ -53,7 +53,6 @@ export async function enrollExisting(actor, { participantId, cycleId, mentorId }
   const participant = await Participant.findOne({ _id: participantId, archivedAt: null });
   if (!participant) throw notFound();
   assertEligible(participant.birthDate, cycle);
-  if (participant.consentStatus !== 'GRANTED') throw unprocessable('CONSENT_REQUIRED');
   await activeMentor(mentorId);
   return inTx(async (session) => {
     const [enrollment] = await Enrollment.create([enrollmentFor(participant, cycle, mentorId, today)], { session });
@@ -62,42 +61,18 @@ export async function enrollExisting(actor, { participantId, cycleId, mentorId }
   });
 }
 
-/** Records consent the Admin has checked, or its withdrawal. Withdrawal takes effect at once; nothing is erased. */
-export async function recordConsent(admin, participantId, input, config, now) {
-  const granted = input.status === 'GRANTED';
-  if (granted && input.consentDate > todayIn(config.TIME_ZONE, now)) throw unprocessable('DATE_NOT_ALLOWED');
-  if (!await Participant.exists({ _id: participantId })) throw notFound();
-  await inTx(async (session) => {
-    const participant = await Participant.findOneAndUpdate(
-      { _id: participantId, consentStatus: granted ? { $ne: 'GRANTED' } : 'GRANTED', ...(granted && { archivedAt: null }) },
-      { $set: { consentStatus: input.status }, ...(!granted && { $unset: { publicName: 1 } }) }, { session },
-    );
-    if (!participant) throw conflict('CONSENT_UNCHANGED');
-    const { status, method, consentDate, reason } = input;
-    await ConsentRecord.create([{ participantId, status, method, consentDate, reason, recordedBy: admin._id }], { session });
-    if (participant.userId) await User.updateOne({ _id: participant.userId }, { status: granted ? 'ACTIVE' : 'SUSPENDED' }, { session });
-    if (!granted) {
-      if (participant.userId) await Session.deleteMany({ userId: participant.userId }, { session });
-      // Conflicts with any attendance being saved right now, so none slips in after withdrawal.
-      await Enrollment.updateMany({ participantId: participant._id }, { $inc: { writes: 1 } }, { session });
-    }
-    await audit(admin, `CONSENT_${status}`, { targetId: participant.id, reason }, session);
-  });
-}
-
 /** The nickname other participants may see. Without one they see only a neutral code. */
 export async function setPublicName(admin, participantId, publicName) {
   const name = publicName?.normalize('NFC') ?? null;
   const participant = await Participant.findOne({ _id: participantId, archivedAt: null });
   if (!participant) throw notFound();
-  if (name && participant.consentStatus !== 'GRANTED') throw unprocessable('CONSENT_REQUIRED');
   if (name && name.toLowerCase() === participant.displayName.toLowerCase()) throw unprocessable('PUBLIC_NAME_IS_REAL_NAME');
   await inTx(async (session) => {
     const saved = await Participant.updateOne(
-      { _id: participantId, archivedAt: null, ...(name && { consentStatus: 'GRANTED' }) },
+      { _id: participantId, archivedAt: null },
       name ? { publicName: name } : { $unset: { publicName: 1 } }, { session },
     );
-    if (saved.matchedCount !== 1) throw unprocessable('CONSENT_REQUIRED');
+    if (saved.matchedCount !== 1) throw notFound(); // archived meanwhile
     await audit(admin, name ? 'PUBLIC_NAME_SET' : 'PUBLIC_NAME_CLEARED', { targetId: String(participantId) }, session);
   });
 }

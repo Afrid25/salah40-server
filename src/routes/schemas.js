@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isDate } from '../domain/dates.js';
-import { CONSENT_METHODS, LOCATIONS, PRAYERS } from '../domain/rules.js';
+import { LOCATIONS, PRAYERS } from '../domain/rules.js';
 import { MAX_PASSWORD, MIN_PASSWORD, USERNAME } from '../services/childLogins.js';
 
 const id = z.string().regex(/^[0-9a-f]{24}$/i);
@@ -17,13 +17,9 @@ const noHomeCongregation = (schema, exempt = () => false) =>
 
 export const schemas = {
   prayerLocation: z.strictObject({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }),
-  consent: z.discriminatedUnion('status', [
-    z.strictObject({ status: z.literal('GRANTED'), method: z.enum(CONSENT_METHODS), consentDate: date, verified: z.literal(true) }),
-    z.strictObject({ status: z.literal('WITHDRAWN'), reason }),
-  ]),
   publicName: z.strictObject({ publicName: z.string().trim().min(1).max(30).nullable() }),
-  // Without the tick, the service answers CONSENT_REQUIRED, which says more than INVALID_INPUT.
-  childLogin: z.strictObject({ username: z.string().trim().toLowerCase().regex(USERNAME), password, consent: z.boolean().default(false) }),
+  // `consent` is no longer asked for (BR-62); an older page may still send it, so it is accepted and ignored.
+  childLogin: z.strictObject({ username: z.string().trim().toLowerCase().regex(USERNAME), password, consent: z.unknown().optional() }),
   childPassword: z.strictObject({ password }),
   changePassword: z.strictObject({ currentPassword: z.string().min(1).max(MAX_PASSWORD), newPassword: password }),
   rename: z.strictObject({ displayName: name }),

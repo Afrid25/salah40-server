@@ -86,11 +86,11 @@ describe('sign-in and security', () => {
     await Session.updateMany({ userId: child.user._id }, { expiresAt: new Date(0) });
     assert.equal((await child.api.get('/me')).data, null);
   });
-  test('a suspended user is refused on the next request', async () => {
-    for (const p of [admin, child]) {
-      await User.updateOne({ _id: p.user._id }, { status: 'SUSPENDED' });
-      expect(await p.api.get('/cycles'), 401);
-    }
+  test('a suspended Admin and an archived child are refused on the next request', async () => {
+    await User.updateOne({ _id: admin.user._id }, { status: 'SUSPENDED' });
+    expect(await admin.api.get('/cycles'), 401);
+    await Participant.updateOne({ _id: child.participant._id }, { archivedAt: new Date() });
+    expect(await child.api.get('/cycles'), 401);
   });
   test('the old sign-in routes are gone', async () => {
     for (const path of ['login', 'accept-invite', 'activate', 'register-tracker', 'mfa/setup', 'password/forgot', 'mfa/recover']) expect(await new Client(w.url).post(`/legacy-auth/${path}`), 404);

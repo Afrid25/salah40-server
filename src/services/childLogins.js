@@ -1,8 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { Account, Session, User, ConsentRecord, Participant } from '../models/index.js';
+import { Account, Session, User, Participant } from '../models/index.js';
 import { hashPassword } from '../crypto.js';
-import { CHILD_EMAIL_DOMAIN, MENTOR_CONSENT } from '../domain/rules.js';
-import { todayIn } from '../domain/dates.js';
+import { CHILD_EMAIL_DOMAIN } from '../domain/rules.js';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { audit, inTx } from './audit.js';
 import { clearLock } from './lockout.js';
@@ -40,9 +39,8 @@ export async function childUsername(mentor, enrollmentId) {
   return user?.username ?? null;
 }
 
-/** Creates the login and records the guardian's consent, all or nothing. */
-export async function createChildLogin(mentor, enrollmentId, { username, password, consent }, config) {
-  if (consent !== true) throw unprocessable('CONSENT_REQUIRED');
+/** Creates the login, all or nothing. */
+export async function createChildLogin(mentor, enrollmentId, { username, password }) {
   const login = String(username ?? '').trim().toLowerCase();
   if (!USERNAME.test(login)) throw badRequest('INVALID_INPUT', ['username']);
   assertPassword(password);
@@ -53,19 +51,15 @@ export async function createChildLogin(mentor, enrollmentId, { username, passwor
   return inTx(async (tx) => {
     const participant = await childOf(mentor, enrollmentId, tx); // again, so a change meanwhile is caught
     if (participant.userId) throw conflict('ALREADY_EXISTS');
-    if (participant.consentStatus === 'WITHDRAWN') throw unprocessable('CONSENT_WITHDRAWN'); // only the Admin may restore it
     const [user] = await User.create([{
       role: 'PARTICIPANT', status: 'ACTIVE', name: participant.displayName, participantId: participant._id,
       username: login, displayUsername: login, email: `${randomBytes(16).toString('hex')}${CHILD_EMAIL_DOMAIN}`,
     }], { session: tx });
     await Account.create([{ userId: user._id, providerId: 'credential', accountId: user.id, password: passwordHash }], { session: tx });
     const linked = await Participant.updateOne(
-      { _id: participant._id, userId: null, archivedAt: null, consentStatus: { $ne: 'WITHDRAWN' } },
-      { userId: user._id, consentStatus: 'GRANTED' }, { session: tx },
+      { _id: participant._id, userId: null, archivedAt: null }, { userId: user._id }, { session: tx },
     );
     if (linked.modifiedCount !== 1) throw conflict('ALREADY_EXISTS');
-    await ConsentRecord.create([{ participantId: participant._id, status: 'GRANTED', method: MENTOR_CONSENT, consentDate: todayIn(config.TIME_ZONE), recordedBy: mentor._id }], { session: tx });
-    await audit(mentor, 'CONSENT_GRANTED', { targetId: participant.id, details: { method: MENTOR_CONSENT } }, tx);
     await audit(mentor, 'CHILD_LOGIN_CREATED', { targetId: participant.id }, tx);
     return { username: login };
   }).catch(refuseTaken);

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { AttendanceRequest, AuditLog, ConsentRecord, Cycle, Enrollment, Participant, PrayerRecord, RankingSnapshot, Review, Series } from '../models/index.js';
+import { AttendanceRequest, AuditLog, Cycle, Enrollment, PrayerRecord, RankingSnapshot, Review, Series } from '../models/index.js';
 import { allow, body, idParam } from '../middleware/index.js';
 import { todayIn } from '../domain/dates.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
@@ -10,7 +10,7 @@ import { createSeries, pauseNext, resume } from '../services/cycles.js';
 import { mailMentor } from '../services/passwords.js';
 import { sendTestEmail } from '../services/mail.js';
 import { prayerLocation, setPrayerLocation, timesOn } from '../services/prayerTimes.js';
-import { enrollExisting, recordConsent, setPublicName } from '../services/participants.js';
+import { enrollExisting, setPublicName } from '../services/participants.js';
 import { correct } from '../services/attendance.js';
 import { liveRanking, publicEntries } from '../services/progress.js';
 import { ensureSnapshot, finalize, privateCsv, shareableCsv, withAwards } from '../services/results.js';
@@ -185,8 +185,6 @@ function auditFilter({ action, actorRole, outcome }) {
 }
 
 function participantRoutes(r, admin, config) {
-  r.get('/participants/:id/consent', admin, async (req, res) => ok(res, await ConsentRecord.find({ participantId: req.params.id }).sort({ createdAt: 1 }).lean()));
-  r.post('/participants/:id/consent', admin, body(schemas.consent), async (req, res) => { await recordConsent(req.user, req.params.id, req.body, config); ok(res); });
   r.put('/participants/:id/public-name', admin, body(schemas.publicName), async (req, res) => { await setPublicName(req.user, req.params.id, req.body.publicName); ok(res); });
   r.post('/enrollments', admin, body(schemas.enroll), async (req, res) => ok(res, await enrollExisting(req.user, req.body, config)));
   // Deletion: preview, confirmation 1, confirmation 2

@@ -39,7 +39,7 @@ describe('a mentor\'s roster', () => {
     const res = await roster();
     assert.equal(find(res, withLogin).username, withLogin.user.username);
     assert.equal(find(res, noLogin).username, null);
-    assert.deepEqual(Object.keys(find(res, noLogin).participant).sort(), ['archived', 'code', 'consentStatus', 'displayName']);
+    assert.deepEqual(Object.keys(find(res, noLogin).participant).sort(), ['archived', 'code', 'displayName']);
     assert.doesNotMatch(res.text, /password|birthDate|userId|\$argon/i);
   });
 

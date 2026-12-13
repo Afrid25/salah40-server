@@ -142,9 +142,4 @@ describe('a mentor records attendance', () => {
     assert.equal(await PrayerRecord.countDocuments(), 0);
   });
 
-  test('a child without guardian consent cannot be recorded, and their page says why', async () => {
-    const { enrollment } = await makeParticipant(w.url, mentor, await makeCycle(3), { consentStatus: 'NONE' });
-    assert.equal((await mentor.api.get(`/enrollments/${enrollment._id}/progress`)).data.person.consentStatus, 'NONE');
-    assert.equal((await mentor.api.post(`/enrollments/${enrollment._id}/attendance`, entry())).code, 'CONSENT_REQUIRED');
-  });
 });

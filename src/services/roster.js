@@ -88,7 +88,7 @@ export async function rosterOf({ cycleId, enrollmentId }, { skip, limit }, confi
     waitingIn(cycle._id),
   ]);
   const people = await Participant.find({ _id: { $in: enrollments.map((e) => e.participantId) } })
-    .select('displayName code consentStatus archivedAt birthDate userId').lean();
+    .select('displayName code archivedAt birthDate userId').lean();
   const ids = enrollments.map((e) => e._id);
   const date = shownDay(cycle, todayIn(config.TIME_ZONE, now));
   const [logins, adders, day, reviews] = await Promise.all([
@@ -103,7 +103,7 @@ export async function rosterOf({ cycleId, enrollmentId }, { skip, limit }, confi
     const p = person.get(key(e.participantId));
     return {
       _id: e._id,
-      participant: { displayName: p.displayName, code: p.code, consentStatus: p.consentStatus, archived: Boolean(p.archivedAt) },
+      participant: { displayName: p.displayName, code: p.code, archived: Boolean(p.archivedAt) },
       addedBy: adders.get(key(e.mentorId)) ?? null,
       eligible: accountTypeFor(p.birthDate, cycle.startDate) === 'CAMPAIGN',
       username: p.userId ? logins.get(key(p.userId)) ?? null : null,

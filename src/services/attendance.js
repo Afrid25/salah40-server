@@ -17,12 +17,6 @@ async function claim(enrollment, session) {
   if (done.modifiedCount !== 1) throw unprocessable('CYCLE_CLOSED');
 }
 
-/** No child takes part without consent. Call after claim(), in the same transaction. */
-async function assertConsent(enrollment, session) {
-  const { consentStatus } = await Participant.findById(enrollment.participantId).session(session);
-  if (consentStatus !== 'GRANTED') throw unprocessable('CONSENT_REQUIRED');
-}
-
 async function assertNotArchived(enrollment) {
   if (!await Participant.exists({ _id: enrollment.participantId, archivedAt: null })) throw notFound();
 }
@@ -59,7 +53,6 @@ export async function submit(user, enrollment, input, config, now) {
   const byMentor = user.role === 'MENTOR';
   return inTx(async (session) => {
     await claim(enrollment, session);
-    await assertConsent(enrollment, session);
     const slot = { enrollmentId: enrollment._id, date, prayer };
     await assertSlotFree(slot, session);
     const [request] = await AttendanceRequest.create([{
@@ -137,7 +130,6 @@ export async function review(mentor, requestId, decision, reason, config, now) {
     if (request.submittedBy.equals(mentor._id)) throw forbidden('OWN_SUBMISSION');
     await assertOpen(enrollment, todayIn(config.TIME_ZONE, now), session);
     await claim(enrollment, session);
-    if (decision === 'ACCEPTED') await assertConsent(enrollment, session); // rejecting is always possible
     return decide(mentor, request, enrollment, { decision, reason }, session);
   });
   if (!decided) throw await alreadyReviewed(requestId);
@@ -158,7 +150,6 @@ export async function approveDay(mentor, enrollment, { date, requestIds }, confi
   await assertOpen(enrollment, todayIn(config.TIME_ZONE, now));
   const approved = await inTx(async (session) => {
     await claim(enrollment, session);
-    await assertConsent(enrollment, session);
     const done = [];
     for (const request of requests) {
       if (await decide(mentor, request, enrollment, { decision: 'ACCEPTED', bulk: true }, session)) done.push(String(request._id));
@@ -177,7 +168,6 @@ export async function completeQaza(user, enrollment, qazaId, completedOn, config
   const byMentor = user.role === 'MENTOR';
   return inTx(async (session) => {
     await claim(enrollment, session);
-    await assertConsent(enrollment, session);
     const qaza = await QazaRecord.findOne({ _id: qazaId, enrollmentId: enrollment._id }).session(session);
     if (!qaza) throw notFound();
     if (completedOn < qaza.originalDate || completedOn > today) throw unprocessable('DATE_NOT_ALLOWED');
@@ -202,7 +192,6 @@ export async function reviewQaza(mentor, enrollment, qazaId, accepted, config, n
   await assertOpen(enrollment, todayIn(config.TIME_ZONE, now));
   return inTx(async (session) => {
     await claim(enrollment, session);
-    if (accepted) await assertConsent(enrollment, session);
     const change = accepted ? { $set: { status: 'COMPLETED', verifiedBy: mentor._id } }
       : { $set: { status: 'DUE' }, $unset: { completedOn: 1, submittedOn: 1, submittedBy: 1 } };
     const qaza = await QazaRecord.findOneAndUpdate(

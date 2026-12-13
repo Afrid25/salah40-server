@@ -108,7 +108,7 @@ export async function makeCycle(startedDaysAgo = 5, extra = {}) {
 
 export async function makeParticipant(url, mentor, cycle, extra = {}) {
   n += 1;
-  const participant = await Participant.create({ code: `S40-T${n}`, publicCode: `P-T${n}`, consentStatus: 'GRANTED', displayName: `Child ${n}`, birthDate: addDays(today(), -365 * 10), ...extra });
+  const participant = await Participant.create({ code: `S40-T${n}`, publicCode: `P-T${n}`, displayName: `Child ${n}`, birthDate: addDays(today(), -365 * 10), ...extra });
   const { user, api } = await makeUser(url, 'PARTICIPANT', { participantId: participant._id });
   await Participant.updateOne({ _id: participant._id }, { userId: user._id });
   const enrollment = await Enrollment.create({ participantId: participant._id, cycleId: cycle._id, mentorId: mentor.user._id, enrolledOn: cycle.startDate });

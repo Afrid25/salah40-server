@@ -58,8 +58,7 @@ export async function restore(admin, participantId, reason) {
   await inTx(async (session) => {
     const participant = await Participant.findOneAndUpdate({ _id: participantId, archivedAt: { $ne: null } }, { $unset: { archivedAt: 1 } }, { session });
     if (!participant) throw notFound();
-    const mayLogIn = participant.userId && participant.consentStatus === 'GRANTED';
-    if (mayLogIn) await User.updateOne({ _id: participant.userId }, { status: 'ACTIVE' }, { session });
+    if (participant.userId) await User.updateOne({ _id: participant.userId }, { status: 'ACTIVE' }, { session });
     await audit(admin, 'PARTICIPANT_RESTORED', { targetId: participant.id, reason }, session);
   });
 }

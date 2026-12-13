@@ -8,7 +8,7 @@ import { setAdmin } from '../src/services/admins.js';
 import { createChildLogin, resetChildPassword } from '../src/services/childLogins.js';
 import { assertNotLocked } from '../src/services/lockout.js';
 import { googleSignIn } from './fakeGoogle.js';
-import { makeCycle, makeParticipant, makeUser, PASSWORD, startWorld, today } from './helpers.js';
+import { makeCycle, makeParticipant, makeUser, PASSWORD, startWorld } from './helpers.js';
 
 const ADMIN = 'owner@example.com';
 const MENTOR = 'teacher@example.com';
@@ -144,7 +144,7 @@ describe('the sign-in gate', () => {
 
 describe("children's logins", () => {
   let teacher; let other; let child; let cycle;
-  const login = { username: 'Rahim.1', password: PASSWORD, consent: true };
+  const login = { username: 'Rahim.1', password: PASSWORD };
   const create = (data = {}, who = teacher, c = child) => createChildLogin(who.user, c.enrollment.id, { ...login, ...data }, w.config);
   const reset = (password = NEW_PASSWORD, who = teacher) => resetChildPassword(who.user, child.enrollment.id, password);
   const fresh = async (extra = {}) => {
@@ -162,26 +162,17 @@ describe("children's logins", () => {
   });
   const theChild = () => Participant.findById(child.participant._id);
 
-  test('the mentor ticks consent and the child can sign in', async () => {
+  test('the mentor creates it, without any consent, and the child can sign in', async () => {
     assert.deepEqual(await create(), { username: 'rahim.1' });
     assert.equal((await childSignIn('RAHIM.1')).status, 200);
     const participant = await theChild();
     const user = await User.findById(participant.userId);
-    assert.deepEqual([participant.consentStatus, user.role, user.status], ['GRANTED', 'PARTICIPANT', 'ACTIVE']);
+    assert.deepEqual([participant.consentStatus, user.role, user.status], ['NONE', 'PARTICIPANT', 'ACTIVE']);
     assert.match(user.email, /^[0-9a-f]{32}@child\.salah40\.invalid$/);
     assert.match((await Account.findOne({ userId: user._id })).password, /^\$argon2id\$/);
-    const record = await ConsentRecord.findOne();
-    assert.deepEqual([record.method, record.consentDate, String(record.recordedBy)], ['MENTOR_CONFIRMED', today(), teacher.user.id]);
-    for (const action of ['CONSENT_GRANTED', 'CHILD_LOGIN_CREATED']) assert.ok(await AuditLog.exists({ action, actorId: teacher.user._id, targetId: participant.id }));
-  });
-  test('without the tick nothing happens', async () => {
-    for (const consent of [false, undefined, 'true', 1]) await assert.rejects(create({ consent }), /CONSENT_REQUIRED/);
-    assert.deepEqual([(await theChild()).consentStatus, await ConsentRecord.countDocuments()], ['NONE', 0]);
-  });
-  test('consent the Admin recorded as withdrawn stays withdrawn', async () => {
-    await Participant.updateOne({ _id: child.participant._id }, { consentStatus: 'WITHDRAWN' });
-    await assert.rejects(create(), /CONSENT_WITHDRAWN/);
-    assert.equal(await Account.countDocuments(), 0);
+    assert.equal(await ConsentRecord.countDocuments(), 0);
+    assert.ok(await AuditLog.exists({ action: 'CHILD_LOGIN_CREATED', actorId: teacher.user._id, targetId: participant.id }));
+    assert.equal(await AuditLog.countDocuments({ action: /^CONSENT_/ }), 0);
   });
   test('the username is not the real name, and is well formed', async () => {
     await Participant.updateOne({ _id: child.participant._id }, { displayName: 'Rahim Uddin' });
@@ -203,7 +194,6 @@ describe("children's logins", () => {
     assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected', 'rejected']);
     assert.equal(await User.countDocuments({ participantId: child.participant._id }), 1);
     assert.equal(await Account.countDocuments({ providerId: 'credential' }), 1);
-    assert.equal(await ConsentRecord.countDocuments(), 1);
   });
   test('any mentor, never the Admin or a child; any cycle of theirs', async () => {
     const boss = await makeUser(w.url, 'ADMIN');
@@ -240,9 +230,12 @@ describe("children's logins", () => {
     const everything = JSON.stringify([results, printed.map((m) => m.calls.map((c) => c.arguments)), await AuditLog.find().lean(), await User.find().lean(), await Account.find().lean(), await SignInLock.find().lean()]);
     for (const secret of [PASSWORD, NEW_PASSWORD]) assert.ok(!everything.includes(secret));
   });
-  test('a suspended child is refused', async () => {
+  test('an archived child is refused; a status left by a consent withdrawal before BR-62 is not', async () => {
     await create();
     await User.updateOne({ username: 'rahim.1' }, { status: 'SUSPENDED' });
+    assert.equal((await childSignIn('rahim.1')).status, 200);
+    await Session.deleteMany({});
+    await Participant.updateOne({ _id: child.participant._id }, { archivedAt: new Date() });
     assert.deepEqual(await childSignIn('rahim.1'), { status: 403, code: 'ACCESS_ENDED' });
     const { userId } = await theChild();
     assert.equal(await Session.countDocuments({ userId }), 0);

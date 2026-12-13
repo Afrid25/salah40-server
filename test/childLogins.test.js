@@ -5,7 +5,7 @@ import { Account, AuditLog, ConsentRecord, Enrollment, MentorAuthorization, Part
 import { Client, makeCycle, makeParticipant, makeUser, PASSWORD, startWorld } from './helpers.js';
 
 const NEW_PASSWORD = 'another password';
-const login = { username: 'Blue.Falcon', password: PASSWORD, consent: true };
+const login = { username: 'Blue.Falcon', password: PASSWORD };
 let w; let admin; let mentor; let other; let sibling; let child;
 before(async () => { w = await startWorld(); });
 after(() => w.stop());
@@ -31,7 +31,7 @@ const reset = (password = NEW_PASSWORD, who = mentor) => who.api.post(`${at()}/p
 const signIn = (password = PASSWORD) => new Client(w.url).childSignIn('blue.falcon', password);
 const nothingMade = async () => {
   const { userId, consentStatus } = await Participant.findById(child.participant._id);
-  assert.deepEqual([userId, consentStatus, await ConsentRecord.countDocuments()], [undefined, 'NONE', 0]);
+  assert.deepEqual([userId, consentStatus, await User.countDocuments({ username: 'blue.falcon' })], [undefined, 'NONE', 0]);
 };
 
 describe("creating a child's login", () => {
@@ -42,7 +42,7 @@ describe("creating a child's login", () => {
     const c = new Client(w.url);
     expect(await c.childSignIn('blue.falcon'), 200);
     assert.equal((await c.get('/me')).data.role, 'PARTICIPANT');
-    assert.equal((await ConsentRecord.findOne()).method, 'MENTOR_CONFIRMED');
+    assert.equal(await ConsentRecord.countDocuments(), 0); // consent is no longer recorded (BR-62)
   });
   test('any active mentor, but not the Admin, a child or a visitor', async () => {
     for (const [who, status] of [[admin, 403], [sibling, 403], [{ api: new Client(w.url) }, 401]]) {
@@ -76,16 +76,11 @@ describe("creating a child's login", () => {
     expect(await reset(), 401);
     await nothingMade();
   });
-  test("without the guardian's consent nothing is made", async () => {
-    expect(await create({ consent: false }), 422, 'CONSENT_REQUIRED');
-    expect(await create({ consent: undefined }), 422, 'CONSENT_REQUIRED');
-    for (const consent of ['true', 1, null]) expect(await create({ consent }), 400, 'INVALID_INPUT');
-    await nothingMade();
-  });
-  test('consent the Admin withdrew stays withdrawn', async () => {
+  test('a child whose consent was withdrawn before BR-62 gets a login, and the old status is kept', async () => {
     await Participant.updateOne({ _id: child.participant._id }, { consentStatus: 'WITHDRAWN' });
-    expect(await create(), 422, 'CONSENT_WITHDRAWN');
-    assert.equal(await User.countDocuments({ username: 'blue.falcon' }), 0);
+    expect(await create(), 200);
+    expect(await signIn(), 200);
+    assert.equal((await Participant.findById(child.participant._id)).consentStatus, 'WITHDRAWN');
   });
   test('a taken username, the real name and a second login are refused', async () => {
     expect(await create({ username: sibling.user.username }), 409, 'USERNAME_TAKEN');
