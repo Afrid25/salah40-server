@@ -12,6 +12,8 @@
     "build": "node scripts/check-build.js",
     "reset-data": "node scripts/reset-data.js",
     "set-admin": "node scripts/set-admin.js",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
     "test:unit": "node --test test/unit.test.js",
     "coverage": "node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=src/** test/*.test.js"

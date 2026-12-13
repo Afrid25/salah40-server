@@ -18,7 +18,7 @@ You need: your GitHub account, a [Vercel](https://vercel.com) account (sign in w
    `mongodb+srv://salah40-production:PASSWORD@YOUR-CLUSTER.mongodb.net/salah40?retryWrites=true&w=majority`
 4. `salah40` still holds your test data. Step 5 wipes it.
 
-The free tier has **no backups**. Before real children use it, either pay for a tier that has them or export the data every week.
+The free tier has **no backups**. Before real children use it, either pay for a tier that has them or run `npm run backup` every week (with a read-only database user); restoring is `npm run restore`. Both are explained in the client's `docs/OPERATIONS.md`.
 
 ## 2. Gmail: sending email
 

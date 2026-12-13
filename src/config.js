@@ -30,6 +30,8 @@ const schema = z.object({
   PROXY_SECRET: z.string().min(32).optional(), // proves a request came through the website
   TIME_ZONE: z.string().default('Asia/Dhaka').refine(isTimeZone, 'is not a time zone'),
   MINOR_REGISTRATION_ENABLED: flag,
+  // How long each copy of the API reuses a cycle's top three. Ranking everyone costs up to a second of CPU.
+  TOP_CACHE_SECONDS: z.coerce.number().int().min(0).max(3600).default(300),
 }).superRefine((c, ctx) => {
   if (c.NODE_ENV !== 'production') return;
   for (const name of REQUIRED_IN_PRODUCTION) {

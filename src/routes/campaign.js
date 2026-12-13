@@ -14,7 +14,6 @@ import { audit } from '../services/audit.js';
 import { ok, paging } from './http.js';
 import { schemas } from './schemas.js';
 
-const CACHE_MS = 60_000;
 const people = allow('ADMIN', 'MENTOR', 'PARTICIPANT');
 const submitters = allow('MENTOR', 'PARTICIPANT');
 const isStaff = (user) => user.role !== 'PARTICIPANT';
@@ -35,7 +34,8 @@ function cycleRoutes(r, config) {
     ok(res, { today, series, cycles: cycles.map((c) => ({ ...c, state: cycleState(c, today) })) });
   });
 
-  // Ranking everyone is heavy, so the top three are reused for a minute.
+  // Ranking everyone is heavy, so the top three are reused for TOP_CACHE_SECONDS (5 minutes by default):
+  // each running copy of the API keeps its own, and a shorter time would use up the free plan's CPU allowance.
   const cache = new Map();
   async function cachedTop(cycleId) {
     const hit = cache.get(cycleId);
@@ -44,7 +44,7 @@ function cycleRoutes(r, config) {
     const cycle = snapshot ? null : await Cycle.findById(cycleId).lean();
     const entries = snapshot?.entries ?? (cycle ? await liveRanking(cycle, todayIn(config.TIME_ZONE)) : []);
     const value = topThree(entries).map(({ rank, participantId }) => ({ rank, participantId }));
-    cache.set(cycleId, { value, until: Date.now() + CACHE_MS });
+    cache.set(cycleId, { value, until: Date.now() + config.TOP_CACHE_SECONDS * 1000 });
     return value;
   }
   r.get('/cycles/:id/top', people, async (req, res) => {

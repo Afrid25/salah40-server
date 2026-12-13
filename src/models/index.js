@@ -115,7 +115,7 @@ export const Enrollment = make('Enrollment', {
   // Every attendance write bumps this and finalizing sets closedAt, so the two always conflict.
   writes: { type: Number, default: 0 },
   closedAt: Date,
-}, [[{ participantId: 1, cycleId: 1 }, { unique: true }], [{ mentorId: 1, cycleId: 1 }], [{ cycleId: 1 }]]);
+}, [[{ participantId: 1, cycleId: 1 }, { unique: true }], [{ mentorId: 1, cycleId: 1 }], [{ cycleId: 1, _id: -1 }]]); // the last: a cycle's roster, newest first
 
 // --- Attendance: original submissions are never edited, only their status
 const slot = { enrollmentId: { ...id('Enrollment'), required: true }, prayer: req(String, { enum: PRAYERS }) };

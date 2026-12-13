@@ -26,16 +26,28 @@ async function assertNotArchived(enrollment) {
   if (!await Participant.exists({ _id: enrollment.participantId, archivedAt: null })) throw notFound();
 }
 
+/** The saved request this key already made, if any: a retry or a second click gets the first answer. */
+async function earlier(user, enrollment, requestKey) {
+  const repeat = await AttendanceRequest.findOne({ submittedBy: user._id, requestKey });
+  if (repeat && !repeat.enrollmentId.equals(enrollment._id)) throw conflict('REQUEST_KEY_REUSED');
+  return repeat;
+}
+
+/** A save that lost a race to the same key (a double click) answers with the one that won. */
+const sameKeyWon = (user, enrollment, requestKey) => async (error) => {
+  const isClash = error.code === 'SLOT_TAKEN' || error.code === 11000;
+  const repeat = isClash && await earlier(user, enrollment, requestKey);
+  if (repeat) return repeat;
+  throw error;
+};
+
 /**
  * Saves a submission. A mentor's is accepted at once, because mentors are trusted
  * to have verified it; a participant's waits. The caller cannot choose which.
  */
 export async function submit(user, enrollment, input, config, now) {
-  const repeat = await AttendanceRequest.findOne({ submittedBy: user._id, requestKey: input.requestKey });
-  if (repeat) {
-    if (!repeat.enrollmentId.equals(enrollment._id)) throw conflict('REQUEST_KEY_REUSED');
-    return repeat;
-  }
+  const repeat = await earlier(user, enrollment, input.requestKey);
+  if (repeat) return repeat;
   const today = todayIn(config.TIME_ZONE, now);
   await assertNotArchived(enrollment);
   const cycle = await assertOpen(enrollment, today);
@@ -59,7 +71,7 @@ export async function submit(user, enrollment, input, config, now) {
     if (byMentor) await saveRecord(request, user, session);
     await audit(user, byMentor ? 'ATTENDANCE_RECORDED' : 'ATTENDANCE_SUBMITTED', { targetId: request.id, cycleId: enrollment.cycleId }, session);
     return request;
-  });
+  }).catch(sameKeyWon(user, enrollment, input.requestKey));
 }
 
 async function assertSlotFree(slot, session) {

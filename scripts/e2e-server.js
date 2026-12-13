@@ -43,7 +43,7 @@ async function backdate({ enrollmentId, days }) {
   await Enrollment.updateOne({ _id: enrollment._id }, { enrolledOn });
 }
 
-const world = await startWorld({ APP_ORIGIN: process.env.APP_ORIGIN ?? 'http://localhost:3100', PROXY_SECRET: process.env.PROXY_SECRET ?? '' });
+const world = await startWorld({ APP_ORIGIN: process.env.APP_ORIGIN ?? 'http://localhost:3100', PROXY_SECRET: process.env.PROXY_SECRET ?? '', TOP_CACHE_SECONDS: '5' });
 const { config } = world;
 const addAdmin = () => setAdmin({ email: 'admin@example.com', name: 'Admin' }, config);
 await addAdmin();

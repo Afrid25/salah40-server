@@ -11,8 +11,12 @@ import { cronRoutes } from './routes/cron.js';
 import { meRoutes } from './routes/me.js';
 
 const MINUTE = 60_000;
-/** Per address, and generous: a whole mosque may share one. */
-const LIMITS = { all: [600, MINUTE], signIn: [60, MINUTE], google: [30, MINUTE], reset: [10, 15 * MINUTE], cron: [10, MINUTE] };
+/**
+ * Per address, and generous: a whole mosque shares one Wi-Fi. Opening the app takes about 12 requests,
+ * so `all` lets some 150 children open it in the same minute, and `signIn` lets a class sign in
+ * together. Guessing passwords is stopped per account by the lockout, not here.
+ */
+const LIMITS = { all: [2000, MINUTE], signIn: [150, MINUTE], google: [30, MINUTE], reset: [10, 15 * MINUTE], cron: [10, MINUTE] };
 
 const BODY_KB = 50;
 const AUTH = '/api/auth';
