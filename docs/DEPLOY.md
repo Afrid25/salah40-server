@@ -129,6 +129,10 @@ Both need the real `https` address.
 | Change `PROXY_SECRET` | Change it in **both** projects and redeploy both |
 | Use your own domain | Add it to the website project, then change `APP_ORIGIN` and Google's redirect URI |
 
+**Production mode needs mail.** With `NODE_ENV=production` the API refuses to start unless `SMTP_URL`, `MAIL_FROM`, `CRON_SECRET`, `PROXY_SECRET` and `ADMIN_EMAILS` are all set, so add `SMTP_URL` and `MAIL_FROM` before switching `NODE_ENV`. In `SMTP_URL` the `@` of the Gmail address is written `%40`: `smtps://you%40gmail.com:<app password>@smtp.gmail.com:465`.
+
+**Late entries** (owner decision 2026-12-13): a prayer reported after its day still counts once verified; see the client's BUSINESS-RULES.md, BR-61.
+
 **Preview deployments cannot sign in.** Only the address in `APP_ORIGIN` can, on purpose.
 
 **Free-plan limits:** Vercel's is for non-commercial use, and its daily job may start up to an hour late. Gmail sends about 500 emails a day.
