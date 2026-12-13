@@ -7,7 +7,7 @@ import { withLinks } from '../domain/links.js';
 import { audit, inTx } from '../services/audit.js';
 import { authorizeMentor, changeAccess, listMentors } from '../services/mentors.js';
 import { createSeries, pauseNext, resume } from '../services/cycles.js';
-import { mailMentor } from '../services/passwords.js';
+import { mailMentor, setMentorPassword } from '../services/passwords.js';
 import { sendTestEmail } from '../services/mail.js';
 import { prayerLocation, setPrayerLocation, timesOn } from '../services/prayerTimes.js';
 import { enrollExisting, setPublicName } from '../services/participants.js';
@@ -42,6 +42,7 @@ function mentorRoutes(r, admin, config, auth) {
     ok(res, { id: user.id, emailSent });
   });
   r.post('/mentors/:id/welcome', admin, async (req, res) => { await mailMentor(req.user, req.params.id, 'WELCOME', auth, config); ok(res); });
+  r.put('/mentors/:id/password', admin, body(schemas.mentorPassword), async (req, res) => { await setMentorPassword(req.user, req.params.id, req.body.password); ok(res); });
   r.post('/mentors/:id/password', admin, async (req, res) => { await mailMentor(req.user, req.params.id, 'RESET', auth, config); ok(res); });
   r.get('/prayer-location', admin, async (_req, res) => {
     const today = todayIn(config.TIME_ZONE);

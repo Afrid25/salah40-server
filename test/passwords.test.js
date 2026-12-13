@@ -206,6 +206,59 @@ describe('the Admin tests email', () => {
   });
 });
 
+describe('the Admin sets a mentor\'s password', () => {
+  const GIVEN = 'given by admin';
+  const authorizeWith = (password = GIVEN, email = 'set@example.com') => admin.api.post('/admin/mentors', { email, name: 'Set Mentor', password });
+  const setFor = (id, password) => admin.api.put(`/admin/mentors/${id}/password`, { password });
+  const neverShown = async (...texts) => {
+    for (const text of texts) for (const secret of [GIVEN, NEW_PASSWORD, 'replaced by admin']) assert.ok(!text.includes(secret), text);
+    const stored = JSON.stringify(await AuditLog.find().lean());
+    for (const secret of [GIVEN, NEW_PASSWORD, 'replaced by admin']) assert.ok(!stored.includes(secret));
+  };
+
+  test('authorized with a password, the mentor signs in by email and by Google; the email failing changes nothing', async (t) => {
+    const logs = [t.mock.method(console, 'error', () => {}), t.mock.method(console, 'info', () => {}), t.mock.method(console, 'log', () => {})];
+    mailFault.error = smtpError();
+    const res = is(await authorizeWith(), 200);
+    assert.equal(res.data.emailSent, false);
+    const c = await enter('set@example.com', GIVEN);
+    assert.equal((await c.get('/me')).data.role, 'MENTOR');
+    assert.equal((await googleSignIn(w.url, w.config.APP_ORIGIN, 'set@example.com')).error, null);
+    assert.ok(await AuditLog.exists({ action: 'MENTOR_AUTHORIZED', 'details.passwordSet': true }));
+    await neverShown(res.text, ...logs.flatMap((m) => m.mock.calls.map((call) => call.arguments.join(' '))));
+  });
+  test('a replaced password ends the old one and every session; only the Admin may set it', async (t) => {
+    const logs = [t.mock.method(console, 'error', () => {}), t.mock.method(console, 'info', () => {})];
+    const { id } = (await authorizeWith()).data;
+    const c = await enter('set@example.com', GIVEN);
+    is(await setFor(id, 'short'), 400, 'INVALID_INPUT');
+    const res = is(await setFor(id, 'replaced by admin'), 200);
+    assert.equal((await c.get('/me')).data, null); // signed out
+    is(await emailSignIn('set@example.com', GIVEN), 401, 'INVALID_EMAIL_OR_PASSWORD');
+    await enter('set@example.com', 'replaced by admin');
+    assert.ok(await AuditLog.exists({ action: 'MENTOR_PASSWORD_SET', actorId: admin.user._id, targetId: id }));
+    is(await mentor.api.put(`/admin/mentors/${id}/password`, { password: 'by a mentor' }), 403, 'FORBIDDEN');
+    is(await setFor(admin.user.id, 'not for admins'), 404, 'NOT_FOUND');
+    await neverShown(res.text, ...logs.flatMap((m) => m.mock.calls.map((call) => call.arguments.join(' '))));
+  });
+  test('an existing mentor without a password gets one; they change it themselves from Profile', async () => {
+    const other = await makeUser(w.url, 'MENTOR');
+    is(await setFor(other.user.id, GIVEN), 200);
+    const c = await enter(other.user.email, GIVEN);
+    is(await c.post('/me/password', { currentPassword: GIVEN, newPassword: NEW_PASSWORD }), 200);
+    is(await emailSignIn(other.user.email, GIVEN), 401, 'INVALID_EMAIL_OR_PASSWORD');
+    await enter(other.user.email, NEW_PASSWORD);
+  });
+  test('a suspended or revoked mentor still cannot sign in with the password', async () => {
+    const { id } = (await authorizeWith()).data;
+    for (const [path, body] of [['suspend', { suspended: true }], ['revoke', { reason: 'Left' }]]) {
+      is(await admin.api.post(`/admin/mentors/${id}/${path}`, body), 200);
+      is(await setFor(id, 'replaced by admin'), 200);
+      assert.equal((await emailSignIn('set@example.com', 'replaced by admin')).status, 403);
+    }
+  });
+});
+
 describe('the Admin helps a mentor', () => {
   const authorize = async (email = 'new@example.com') => (await admin.api.post('/admin/mentors', { email, name: 'New Mentor' }));
   test('a new mentor gets a welcome link that lasts 24 hours and sets a password', async () => {

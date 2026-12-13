@@ -2,13 +2,16 @@ import { Account, MentorAuthorization, Session, User } from '../models/index.js'
 import { conflict, notFound } from '../errors.js';
 import { withLinks } from '../domain/links.js';
 import { audit, inTx } from './audit.js';
+import { hashPassword } from '../crypto.js';
+import { setPassword } from './passwords.js';
 
 /**
  * Puts an email in the registry. Google proves the person owns it when they sign in. Someone
  * revoked earlier keeps their history, but must sign in afresh.
  */
-export async function authorizeMentor(admin, { email, name }) {
+export async function authorizeMentor(admin, { email, name, password }) {
   const address = email.toLowerCase();
+  const passwordHash = password && await hashPassword(password);
   return inTx(async (tx) => {
     const known = await User.findOne({ email: address }).session(tx);
     const prior = known && await MentorAuthorization.findOne({ userId: known._id }).session(tx);
@@ -21,7 +24,8 @@ export async function authorizeMentor(admin, { email, name }) {
       { userId: user._id },
       { email: address, status: 'AUTHORIZED', authorizedBy: admin._id, authorizedAt: new Date() }, { session: tx, upsert: true },
     );
-    await audit(admin, prior ? 'MENTOR_REAUTHORIZED' : 'MENTOR_AUTHORIZED', { targetId: user.id }, tx);
+    if (passwordHash) await setPassword(user, passwordHash, tx);
+    await audit(admin, prior ? 'MENTOR_REAUTHORIZED' : 'MENTOR_AUTHORIZED', { targetId: user.id, ...(passwordHash && { details: { passwordSet: true } }) }, tx);
     return user;
   });
 }

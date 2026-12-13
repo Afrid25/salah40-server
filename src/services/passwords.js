@@ -59,6 +59,28 @@ export async function mailMentor(admin, userId, kind, auth, config) {
   await audit(admin, isWelcome ? 'MENTOR_WELCOMED' : 'MENTOR_RESET_SENT', { targetId: user.id });
 }
 
+/** Sets (or replaces) a password, and ends every session that began with the old one. */
+export async function setPassword(user, passwordHash, tx) {
+  await Account.updateOne(
+    { userId: user._id, providerId: 'credential' },
+    { $set: { password: passwordHash }, $setOnInsert: { accountId: user.id } }, { session: tx, upsert: true },
+  );
+  await Session.deleteMany({ userId: user._id }, { session: tx });
+  await clearLock(user.email, tx);
+}
+
+/** The Admin gives a mentor a password, or replaces it. Audited, never with the password. */
+export async function setMentorPassword(admin, userId, password) {
+  const passwordHash = await hashPassword(password);
+  await inTx(async (tx) => {
+    const user = await User.findOne({ _id: userId, role: 'MENTOR' }).session(tx);
+    if (!user) throw notFound();
+    await setPassword(user, passwordHash, tx);
+    await audit(admin, 'MENTOR_PASSWORD_SET', { targetId: user.id }, tx);
+  });
+  await dropLinks(userId);
+}
+
 /** An Admin or mentor changes their own. Every other device is signed out. */
 export async function changePassword(user, sessionId, { currentPassword, newPassword }) {
   if (!await withinLimit(`password|${user.id}`, WRONG_TRIES, WRONG_WINDOW_MS)) throw new AppError(429, 'LOCKED_OUT');

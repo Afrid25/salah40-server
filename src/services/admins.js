@@ -1,12 +1,12 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { Account, Session, User, MentorAuthorization } from '../models/index.js';
+import { Session, User, MentorAuthorization } from '../models/index.js';
 import { hashPassword } from '../crypto.js';
 import { CHILD_EMAIL_DOMAIN } from '../domain/rules.js';
 import { badRequest, conflict, forbidden } from '../errors.js';
 import { audit, inTx } from './audit.js';
 import { MAX_PASSWORD, MIN_PASSWORD } from './childLogins.js';
-import { clearLock } from './lockout.js';
+import { setPassword } from './passwords.js';
 
 const schema = z.strictObject({
   email: z.email().max(200).transform((v) => v.toLowerCase()),
@@ -16,16 +16,6 @@ const schema = z.strictObject({
 
 /** Before BetterAuth, accounts lived in these collections. */
 const legacy = (name) => mongoose.connection.collection(name);
-
-/** Sets the password, and ends every session that began with the old one. */
-async function setPassword(user, passwordHash, tx) {
-  await Account.updateOne(
-    { userId: user._id, providerId: 'credential' },
-    { $set: { password: passwordHash }, $setOnInsert: { accountId: user.id } }, { session: tx, upsert: true },
-  );
-  await Session.deleteMany({ userId: user._id }, { session: tx });
-  await clearLock(user.email, tx);
-}
 
 /**
  * Makes the owner of this address an Admin. Run from the server only, and safe to repeat. Only for
