@@ -7,7 +7,8 @@ import { loadConfig } from '../src/config.js';
 import { hashPassword } from '../src/crypto.js';
 import { mayUse } from '../src/services/access.js';
 import { setAdmin } from '../src/services/admins.js';
-import { outbox, resetEmail, welcomeEmail } from '../src/services/mail.js';
+import { RESET_ANSWER_MS } from '../src/auth.js';
+import { mailError, mailFault, outbox, resetEmail, sendTestEmail, welcomeEmail } from '../src/services/mail.js';
 import { AUTH_ENV, Client, makeCycle, makeParticipant, makeUser, PASSWORD, startWorld } from './helpers.js';
 import { googleSignIn } from './fakeGoogle.js';
 
@@ -21,6 +22,7 @@ beforeEach(async () => {
   await w.reset();
   await verifications().deleteMany({});
   outbox.length = 0;
+  mailFault.error = null;
   [admin, mentor] = [await makeUser(w.url, 'ADMIN'), await makeUser(w.url, 'MENTOR')];
   await Promise.all([givePassword(admin), givePassword(mentor)]);
 });
@@ -37,13 +39,17 @@ const is = (res, status, code) => { assert.deepEqual([res.status, res.code], [st
 const askReset = (email) => client().post('/auth/request-password-reset', { email });
 const reset = (token, newPassword = NEW_PASSWORD) => client().post('/auth/reset-password', { token, newPassword });
 const tokenIn = (message) => /#token=([\w-]+)/.exec(message.text)[1];
-/** The email goes out after the answer. */
-async function mailed(count = 1) {
-  for (let i = 0; i < 100 && outbox.length < count; i += 1) await new Promise((r) => { setTimeout(r, 20); });
+/** The email has gone by the time the answer comes. */
+function mailed(count = 1) {
   assert.equal(outbox.length, count);
   return outbox.at(-1);
 }
-const quiet = () => new Promise((r) => { setTimeout(r, 300); });
+/** A nodemailer error that names the address and the SMTP_URL, as a real one may. */
+const smtpError = () => Object.assign(new Error('Invalid login for a.mentor@gmail.com'), {
+  code: 'EAUTH', responseCode: 535, command: 'AUTH PLAIN',
+  response: '535-5.7.8 Username and Password not accepted for a.mentor@gmail.com via smtps://a.mentor%40gmail.com:app-password@smtp.gmail.com:465',
+});
+const assertHidden = (text) => { for (const secret of ['a.mentor', 'app-password', 'gmail.com:465']) assert.ok(!text.includes(secret), text); };
 
 describe('email sign-in', () => {
   test('a mentor and an Admin sign in, each on their own page', async () => {
@@ -91,7 +97,7 @@ describe('a forgotten password', () => {
   test('the link works once, ends every session and lifts a lock', async () => {
     for (let i = 0; i < 5; i += 1) await emailSignIn(mentor.user.email, 'wrong password');
     const answer = is(await askReset(mentor.user.email), 200);
-    const message = await mailed();
+    const message = mailed();
     assert.equal(message.to, mentor.user.email);
     assert.ok(message.text.includes(`${w.config.APP_ORIGIN}/reset-password#token=`));
     const token = tokenIn(message);
@@ -115,19 +121,18 @@ describe('a forgotten password', () => {
     const answers = [];
     for (const email of [mentor.user.email, 'nobody@example.com', child.user.email, suspended.user.email, outsider.user.email]) answers.push(is(await askReset(email), 200).text);
     assert.equal(new Set(answers).size, 1);
-    await quiet();
     assert.deepEqual(outbox.map((m) => m.to), [mentor.user.email]);
   });
   test('an expired link fails, a short password does not use one up, and one reset cancels the other links', async () => {
     await askReset(mentor.user.email);
-    const first = tokenIn(await mailed());
+    const first = tokenIn(mailed());
     await askReset(mentor.user.email);
-    const second = tokenIn(await mailed(2));
+    const second = tokenIn(mailed(2));
     is(await reset(first, 'short12'), 400, 'PASSWORD_TOO_SHORT');
     assert.equal((await reset(first)).status, 200);
     is(await reset(second), 400, 'INVALID_TOKEN');
     await askReset(mentor.user.email);
-    const third = tokenIn(await mailed(3));
+    const third = tokenIn(mailed(3));
     await verifications().updateMany({ value: mentor.user.id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
     is(await reset(third), 400, 'INVALID_TOKEN');
   });
@@ -139,10 +144,24 @@ describe('a forgotten password', () => {
   });
   test('resetting opens no account whose access has ended', async () => {
     await askReset(mentor.user.email);
-    const token = tokenIn(await mailed());
+    const token = tokenIn(mailed());
     await MentorAuthorization.updateOne({ userId: mentor.user._id }, { status: 'REVOKED' });
     await reset(token);
     is(await emailSignIn(mentor.user.email, NEW_PASSWORD), 403, 'ACCESS_ENDED');
+  });
+  test('every answer waits for its email and takes the same time, and a failed email is logged without the address', async (t) => {
+    const errors = t.mock.method(console, 'error', () => {});
+    const timed = async (email) => { const start = Date.now(); is(await askReset(email), 200); return Date.now() - start; };
+    const known = await timed(mentor.user.email);
+    assert.equal(outbox.length, 1, 'sent before the answer');
+    const unknown = await timed('nobody@example.com');
+    mailFault.error = smtpError();
+    const failed = await timed(mentor.user.email);
+    for (const ms of [known, unknown, failed]) assert.ok(ms >= RESET_ANSWER_MS - 20 && ms < RESET_ANSWER_MS + 1500, `took ${ms} ms`);
+    assert.equal(outbox.length, 1);
+    const logged = errors.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+    assert.match(logged, /Reset email failed.*EAUTH.*535/);
+    assertHidden(logged);
   });
   test('emails are in both languages, and a name cannot add HTML', () => {
     const link = 'https://a.example/reset-password#token=x';
@@ -153,12 +172,46 @@ describe('a forgotten password', () => {
   });
 });
 
+describe('the Admin tests email', () => {
+  test('a test email goes to the Admin themself, and only an Admin may send one', async () => {
+    const res = await admin.api.post('/admin/test-email');
+    assert.deepEqual([res.status, res.data], [200, { to: admin.user.email }]);
+    assert.deepEqual(outbox.map((m) => m.to), [admin.user.email]);
+    is(await mentor.api.post('/admin/test-email'), 403, 'FORBIDDEN');
+    assert.equal((await client().post('/admin/test-email')).status, 401);
+    assert.equal(outbox.length, 1);
+  });
+  test('a failure shows what the mail server said, without the address or the password', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    mailFault.error = smtpError();
+    const res = is(await admin.api.post('/admin/test-email'), 502, 'EMAIL_FAILED');
+    assert.deepEqual([res.details.code, res.details.responseCode], ['EAUTH', 535]);
+    assert.match(res.details.message, /Username and Password not accepted/);
+    assertHidden(res.text);
+  });
+  test('a welcome that fails is awaited and reported, and can be sent again', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    mailFault.error = smtpError();
+    const { data } = await admin.api.post('/admin/mentors', { email: 'late@example.com', name: 'Late Mentor' });
+    assert.equal(data.emailSent, false);
+    mailFault.error = smtpError();
+    assertHidden(is(await admin.api.post(`/admin/mentors/${data.id}/welcome`), 502, 'EMAIL_FAILED').text);
+    assert.equal((await admin.api.post(`/admin/mentors/${data.id}/welcome`)).status, 200);
+    assert.deepEqual(outbox.map((m) => m.to), ['late@example.com']);
+  });
+  test('without SMTP_URL the Admin is told that nothing is sent', async () => {
+    await assert.rejects(sendTestEmail({ NODE_ENV: 'production' }, 'a@example.com'), { status: 503, code: 'EMAIL_NOT_CONFIGURED' });
+    assert.equal(outbox.length, 0);
+    assert.deepEqual(mailError(undefined), { code: 'UNKNOWN', responseCode: null, message: '' });
+  });
+});
+
 describe('the Admin helps a mentor', () => {
   const authorize = async (email = 'new@example.com') => (await admin.api.post('/admin/mentors', { email, name: 'New Mentor' }));
   test('a new mentor gets a welcome link that lasts 24 hours and sets a password', async () => {
     const { data } = await authorize();
     assert.equal(data.emailSent, true);
-    const message = await mailed();
+    const message = mailed();
     assert.deepEqual([message.to, /New Mentor/.test(message.text)], ['new@example.com', true]);
     const { expiresAt } = await verifications().findOne({ value: data.id });
     assert.ok(Math.abs(expiresAt - Date.now() - 24 * 3_600_000) < 60_000);

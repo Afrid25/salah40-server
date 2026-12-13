@@ -5,7 +5,7 @@ import { checkPassword, hashPassword } from '../crypto.js';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../errors.js';
 import { mayUse } from './access.js';
 import { audit, inTx } from './audit.js';
-import { createMailer, resetEmail, welcomeEmail } from './mail.js';
+import { createMailer, deliver, mailError, resetEmail, welcomeEmail } from './mail.js';
 import { clearLock } from './lockout.js';
 import { withinLimit } from './rate.js';
 
@@ -26,7 +26,12 @@ export const resetSender = (config) => {
   return async ({ user: { id }, token }) => {
     const user = await User.findById(id);
     if (user.role === 'PARTICIPANT' || !await mayUse(user, config)) return;
-    await send({ to: user.email, ...resetEmail({ link: linkTo(config, token) }) });
+    try {
+      await send({ to: user.email, ...resetEmail({ link: linkTo(config, token) }) });
+      console.info('Reset email sent');
+    } catch (error) {
+      console.error('Reset email failed', JSON.stringify(mailError(error))); // the asker is told nothing either way
+    }
   };
 };
 
@@ -50,10 +55,7 @@ export async function mailMentor(admin, userId, kind, auth, config) {
     expiresAt: new Date(Date.now() + (isWelcome ? WELCOME_SECONDS : RESET_SECONDS) * 1000),
   });
   const email = isWelcome ? welcomeEmail({ name: user.name, link: linkTo(config, token) }) : resetEmail({ link: linkTo(config, token) });
-  await createMailer(config)({ to: user.email, ...email }).catch((error) => {
-    console.error('Email failed', error.code ?? error.name); // the message may hold the address
-    throw new AppError(502, 'EMAIL_FAILED');
-  });
+  await deliver(config, { to: user.email, ...email });
   await audit(admin, isWelcome ? 'MENTOR_WELCOMED' : 'MENTOR_RESET_SENT', { targetId: user.id });
 }
 

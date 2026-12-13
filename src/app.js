@@ -2,7 +2,7 @@ import { toNodeHandler } from 'better-auth/node';
 import express from 'express';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
-import { createAuth } from './auth.js';
+import { createAuth, evenResets } from './auth.js';
 import { bodyLimit, errorHandler, fromWebsite, limiter, loadSession, sameOrigin } from './middleware/index.js';
 import { notFound } from './errors.js';
 import { adminRoutes } from './routes/admin.js';
@@ -48,7 +48,7 @@ export function createApp({ config }) {
   app.post([`${AUTH}/request-password-reset`, `${AUTH}/reset-password`], limiter('reset', ...LIMITS.reset));
   app.use(sameOrigin(config.APP_ORIGIN));
   app.use(AUTH, bodyLimit(BODY_KB * 1024), (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
-  app.all(`${AUTH}/*splat`, onlyUsedAuthRoutes, toNodeHandler(auth)); // must come before express.json
+  app.all(`${AUTH}/*splat`, onlyUsedAuthRoutes, toNodeHandler(evenResets(auth))); // must come before express.json
   app.use(express.json({ limit: `${BODY_KB}kb` }));
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(loadSession(auth, config));

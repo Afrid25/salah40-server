@@ -8,6 +8,7 @@ import { audit, inTx } from '../services/audit.js';
 import { authorizeMentor, changeAccess, listMentors } from '../services/mentors.js';
 import { createSeries, pauseNext, resume } from '../services/cycles.js';
 import { mailMentor } from '../services/passwords.js';
+import { sendTestEmail } from '../services/mail.js';
 import { enrollExisting, recordConsent, setPublicName } from '../services/participants.js';
 import { correct } from '../services/attendance.js';
 import { liveRanking, publicEntries } from '../services/progress.js';
@@ -41,6 +42,7 @@ function mentorRoutes(r, admin, config, auth) {
   });
   r.post('/mentors/:id/welcome', admin, async (req, res) => { await mailMentor(req.user, req.params.id, 'WELCOME', auth, config); ok(res); });
   r.post('/mentors/:id/password', admin, async (req, res) => { await mailMentor(req.user, req.params.id, 'RESET', auth, config); ok(res); });
+  r.post('/test-email', admin, async (req, res) => { await sendTestEmail(config, req.user.email); ok(res, { to: req.user.email }); });
   r.post('/mentors/:id/revoke', admin, body(schemas.revoke), async (req, res) => {
     await changeAccess(req.user, req.params.id, 'REVOKE', req.body.reason);
     ok(res);

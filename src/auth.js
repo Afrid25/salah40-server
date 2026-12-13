@@ -5,13 +5,14 @@ import { username } from 'better-auth/plugins';
 import mongoose from 'mongoose';
 import { checkPassword, hashPassword } from './crypto.js';
 import { CHILD_EMAIL_DOMAIN } from './domain/rules.js';
-import { runLater } from './later.js';
 import { auditUnknownGoogle, sessionGate } from './services/access.js';
 import { assertNotLocked, settle } from './services/lockout.js';
 import { afterReset, RESET_SECONDS, resetSender } from './services/passwords.js';
 import { withinLimit } from './services/rate.js';
 
 const RESETS_PER_HOUR = 3; // for one address
+/** Longer than sending an email usually takes, so every reset request takes the same time. */
+export const RESET_ANSWER_MS = 4000;
 const CHILD_SESSION_SECONDS = 14 * 86_400;
 
 /** What someone typed to sign in with a password, or undefined when they are doing something else. */
@@ -30,6 +31,20 @@ async function limitResets({ path, body }) {
   const allowed = await withinLimit(`reset|${String(body?.email).toLowerCase()}`, RESETS_PER_HOUR, 3_600_000);
   if (!allowed) throw new APIError('TOO_MANY_REQUESTS', { code: 'TOO_MANY_REQUESTS' });
 }
+
+/**
+ * BetterAuth's handler, except that a reset request is answered only after its email has gone and
+ * never sooner than RESET_ANSWER_MS, so the time taken does not say whether the address has an account.
+ * A serverless host may stop as soon as it has answered, so the email cannot wait until after.
+ */
+export const evenResets = (auth) => async (request) => {
+  const answerAt = Date.now() + RESET_ANSWER_MS;
+  const response = await auth.handler(request);
+  if (new URL(request.url).pathname.endsWith('/request-password-reset')) {
+    await new Promise((resolve) => { setTimeout(resolve, answerAt - Date.now()); });
+  }
+  return response;
+};
 
 /** Needs an open Mongoose connection, whose MongoDB client it shares. */
 export function createAuth(config) {
@@ -53,8 +68,6 @@ export function createAuth(config) {
     },
     disabledPaths: ['/sign-up/email', '/is-username-available'],
     verification: { storeIdentifier: { default: 'plain', overrides: { 'reset-password:': 'hashed' } } }, // a stolen database opens no account
-    // So the answer takes as long whether or not an email was sent.
-    advanced: { backgroundTasks: { handler: runLater } },
     onAPIError: { errorURL: `${config.APP_ORIGIN}/` }, // a broken Google return; the page reads ?error=
     databaseHooks: { session: { create: { before: sessionGate(config) } } },
     hooks: {
