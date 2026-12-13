@@ -2,6 +2,7 @@ import { AttendanceRequest, Cycle, Enrollment, Participant, PrayerRecord, QazaRe
 import { cycleState, todayIn } from '../domain/dates.js';
 import { conflict, forbidden, notFound, unprocessable } from '../errors.js';
 import { audit, inTx } from './audit.js';
+import { assertStarted } from './prayerTimes.js';
 
 async function assertOpen(enrollment, today, session = null) {
   const cycle = await Cycle.findById(enrollment.cycleId).session(session);
@@ -52,6 +53,7 @@ export async function submit(user, enrollment, input, config, now) {
   await assertNotArchived(enrollment);
   const cycle = await assertOpen(enrollment, today);
   const { date, prayer, kind } = input;
+  await assertStarted(input, config, now);
   if (date < cycle.startDate || date > cycle.endDate || date > today) throw unprocessable('DATE_NOT_ALLOWED');
   if (date < enrollment.enrolledOn) throw unprocessable('BEFORE_ENROLLMENT'); // OQ-14
   const byMentor = user.role === 'MENTOR';

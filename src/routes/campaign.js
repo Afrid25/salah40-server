@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { AttendanceRequest, Cycle, Enrollment, Milestone, Participant, PrayerRecord, QazaRecord, RankingSnapshot, Series, User } from '../models/index.js';
 import { allow, body, idParam } from '../middleware/index.js';
 import { cycleState, isDate, todayIn } from '../domain/dates.js';
-import { badRequest, notFound } from '../errors.js';
+import { badRequest, notFound, unprocessable } from '../errors.js';
 import { withLinks } from '../domain/links.js';
 import { createParticipant, enrollmentInScope, rename } from '../services/participants.js';
 import { childUsername, createChildLogin, resetChildPassword } from '../services/childLogins.js';
@@ -11,6 +11,7 @@ import { liveRanking, progressOf, publicEntries, syncMilestones, topThree } from
 import { tryCatchUp } from '../services/daily.js';
 import { rosterOf } from '../services/roster.js';
 import { audit } from '../services/audit.js';
+import { timesOn } from '../services/prayerTimes.js';
 import { ok, paging } from './http.js';
 import { schemas } from './schemas.js';
 
@@ -82,7 +83,7 @@ function enrollmentRoutes(r, config) {
   const scoped = (req) => enrollmentInScope(req.user, req.params.id);
   r.get('/enrollments/:id/progress', people, async (req, res) => {
     const enrollment = await scoped(req);
-    const person = await Participant.findById(enrollment.participantId).select('displayName code').lean();
+    const person = await Participant.findById(enrollment.participantId).select('displayName code consentStatus').lean();
     const adder = isStaff(req.user) && await User.findById(enrollment.mentorId).select('name').lean();
     ok(res, { person, ...(adder && { addedBy: adder.name }), ...(await progressOf(enrollment, config)) });
   });
@@ -177,6 +178,18 @@ function rosterRoutes(r, config) {
   });
 }
 
+/** When each prayer starts, on the mosque's clock. */
+function prayerTimeRoutes(r, config) {
+  r.get('/prayer-times', people, async (req, res) => {
+    const date = req.query.date ?? todayIn(config.TIME_ZONE);
+    if (typeof date !== 'string' || !isDate(date)) throw badRequest('INVALID_INPUT');
+    const times = await timesOn(date, config);
+    if (!times) throw unprocessable('PRAYER_LOCATION_MISSING');
+    const { at, ...clock } = times;
+    ok(res, { date, timeZone: config.TIME_ZONE, ...clock, at });
+  });
+}
+
 export function campaignRoutes(config) {
   const r = Router();
   r.param('id', idParam);
@@ -186,5 +199,6 @@ export function campaignRoutes(config) {
   childLoginRoutes(r, config);
   requestRoutes(r, config);
   rosterRoutes(r, config);
+  prayerTimeRoutes(r, config);
   return r;
 }

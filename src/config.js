@@ -28,6 +28,9 @@ const schema = z.object({
   MAIL_FROM: z.string().min(1).optional(),
   CRON_SECRET: z.string().min(32).optional(), // proves the daily job is really ours
   PROXY_SECRET: z.string().min(32).optional(), // proves a request came through the website
+  // Where the mosque is: each prayer may be recorded from its start there. The Admin may change it.
+  PRAYER_LAT: z.coerce.number().min(-90).max(90).optional(),
+  PRAYER_LNG: z.coerce.number().min(-180).max(180).optional(),
   TIME_ZONE: z.string().default('Asia/Dhaka').refine(isTimeZone, 'is not a time zone'),
   MINOR_REGISTRATION_ENABLED: flag,
   // How long each copy of the API reuses a cycle's top three. Ranking everyone costs up to a second of CPU.
@@ -36,6 +39,9 @@ const schema = z.object({
   if (c.NODE_ENV !== 'production') return;
   for (const name of REQUIRED_IN_PRODUCTION) {
     if (!c[name]?.length) ctx.addIssue({ code: 'custom', path: [name], message: 'is required in production' });
+  }
+  for (const name of ['PRAYER_LAT', 'PRAYER_LNG']) {
+    if (c[name] === undefined) ctx.addIssue({ code: 'custom', path: [name], message: 'is required in production' });
   }
   if (!c.APP_ORIGIN.startsWith('https://')) ctx.addIssue({ code: 'custom', path: ['APP_ORIGIN'], message: 'must be https in production' });
 });

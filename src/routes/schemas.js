@@ -16,6 +16,7 @@ const noHomeCongregation = (schema, exempt = () => false) =>
   schema.refine((v) => exempt(v) || v.location === 'MOSQUE' || !v.congregation, { path: ['congregation'] });
 
 export const schemas = {
+  prayerLocation: z.strictObject({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }),
   consent: z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('GRANTED'), method: z.enum(CONSENT_METHODS), consentDate: date, verified: z.literal(true) }),
     z.strictObject({ status: z.literal('WITHDRAWN'), reason }),

@@ -193,6 +193,9 @@ export const RankingSnapshot = make('RankingSnapshot', {
   entries: [Schema.Types.Mixed],
 });
 
+// --- Settings the Admin may change. One document per setting, named by its _id.
+export const Setting = model('Setting', new Schema({ _id: String, value: Schema.Types.Mixed, updatedBy: id('User') }, { timestamps: true }));
+
 // --- Safety
 export const DeletionRequest = make('DeletionRequest', {
   adminId: { ...id('User'), required: true },

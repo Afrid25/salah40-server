@@ -180,7 +180,7 @@ test('the Vercel entry answers, and connects only once', async () => {
 });
 
 describe('production settings', () => {
-  const env = { NODE_ENV: 'production', MONGODB_URI: 'mongodb://x', APP_ORIGIN: 'https://x.example', ...AUTH_ENV, ADMIN_EMAILS: 'a@example.com', SMTP_URL: 'smtps://x', MAIL_FROM: 'x', CRON_SECRET, PROXY_SECRET };
+  const env = { NODE_ENV: 'production', MONGODB_URI: 'mongodb://x', APP_ORIGIN: 'https://x.example', ...AUTH_ENV, ADMIN_EMAILS: 'a@example.com', SMTP_URL: 'smtps://x', MAIL_FROM: 'x', CRON_SECRET, PROXY_SECRET, PRAYER_LAT: '22.5', PRAYER_LNG: '92.2' };
   test('all are there', () => assert.doesNotThrow(() => loadConfig(env)));
   for (const name of Object.keys(env).filter((key) => key !== 'NODE_ENV')) {
     test(`it does not start without ${name}`, () => assert.throws(() => loadConfig({ ...env, [name]: '' }), new RegExp(name)));

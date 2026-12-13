@@ -9,6 +9,7 @@ import { authorizeMentor, changeAccess, listMentors } from '../services/mentors.
 import { createSeries, pauseNext, resume } from '../services/cycles.js';
 import { mailMentor } from '../services/passwords.js';
 import { sendTestEmail } from '../services/mail.js';
+import { prayerLocation, setPrayerLocation, timesOn } from '../services/prayerTimes.js';
 import { enrollExisting, recordConsent, setPublicName } from '../services/participants.js';
 import { correct } from '../services/attendance.js';
 import { liveRanking, publicEntries } from '../services/progress.js';
@@ -42,6 +43,15 @@ function mentorRoutes(r, admin, config, auth) {
   });
   r.post('/mentors/:id/welcome', admin, async (req, res) => { await mailMentor(req.user, req.params.id, 'WELCOME', auth, config); ok(res); });
   r.post('/mentors/:id/password', admin, async (req, res) => { await mailMentor(req.user, req.params.id, 'RESET', auth, config); ok(res); });
+  r.get('/prayer-location', admin, async (_req, res) => {
+    const today = todayIn(config.TIME_ZONE);
+    const times = await timesOn(today, config);
+    ok(res, { location: await prayerLocation(config), today, times: times && { ...times, at: undefined } });
+  });
+  r.put('/prayer-location', admin, body(schemas.prayerLocation), async (req, res) => {
+    await setPrayerLocation(req.user, req.body, config);
+    ok(res);
+  });
   r.post('/test-email', admin, async (req, res) => { await sendTestEmail(config, req.user.email); ok(res, { to: req.user.email }); });
   r.post('/mentors/:id/revoke', admin, body(schemas.revoke), async (req, res) => {
     await changeAccess(req.user, req.params.id, 'REVOKE', req.body.reason);

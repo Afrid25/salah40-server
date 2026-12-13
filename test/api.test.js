@@ -38,7 +38,7 @@ describe('configuration', () => {
     assert.equal(loadConfig(good).MINOR_REGISTRATION_ENABLED, false);
   });
   test('production needs https', () => {
-    const production = { ...good, NODE_ENV: 'production', ADMIN_EMAILS: 'a@example.com', SMTP_URL: 'smtps://u:p@smtp.example.com', MAIL_FROM: 'a@example.com', CRON_SECRET: 'c'.repeat(32), PROXY_SECRET: 'p'.repeat(32) };
+    const production = { ...good, NODE_ENV: 'production', ADMIN_EMAILS: 'a@example.com', SMTP_URL: 'smtps://u:p@smtp.example.com', MAIL_FROM: 'a@example.com', CRON_SECRET: 'c'.repeat(32), PROXY_SECRET: 'p'.repeat(32), PRAYER_LAT: '22.5', PRAYER_LNG: '92.2' };
     assert.ok(loadConfig(production));
     assert.throws(() => loadConfig({ ...production, APP_ORIGIN: 'http://a.example' }), /https/);
   });

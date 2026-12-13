@@ -282,7 +282,7 @@ describe('only ADMIN_EMAILS may be Admins', () => {
     assert.equal(await mayUse(admin.user, { ADMIN_EMAILS: [] }), false);
   });
   test('4. production does not start without the list or email', () => {
-    const good = { ...AUTH_ENV, NODE_ENV: 'production', MONGODB_URI: 'x', APP_ORIGIN: 'https://a.example', ADMIN_EMAILS: ' Owner@Example.com , two@example.com', SMTP_URL: 'smtps://u:p@smtp.example.com', MAIL_FROM: 'a@example.com', CRON_SECRET: 'c'.repeat(32), PROXY_SECRET: 'p'.repeat(32) };
+    const good = { ...AUTH_ENV, NODE_ENV: 'production', MONGODB_URI: 'x', APP_ORIGIN: 'https://a.example', ADMIN_EMAILS: ' Owner@Example.com , two@example.com', SMTP_URL: 'smtps://u:p@smtp.example.com', MAIL_FROM: 'a@example.com', CRON_SECRET: 'c'.repeat(32), PROXY_SECRET: 'p'.repeat(32), PRAYER_LAT: '22.5', PRAYER_LNG: '92.2' };
     assert.deepEqual(loadConfig(good).ADMIN_EMAILS, ['owner@example.com', 'two@example.com']);
     for (const name of ['ADMIN_EMAILS', 'SMTP_URL', 'MAIL_FROM']) for (const value of [undefined, '']) assert.throws(() => loadConfig({ ...good, [name]: value }), new RegExp(name));
     assert.throws(() => loadConfig({ ...good, ADMIN_EMAILS: 'not-an-email' }), /ADMIN_EMAILS/);
