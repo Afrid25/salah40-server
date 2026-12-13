@@ -98,7 +98,8 @@ export async function rosterOf({ cycleId, enrollmentId }, { skip, limit }, confi
     reviewsOf(ids),
   ]);
   const person = new Map(people.map((p) => [key(p._id), p]));
-  const list = enrollments.map((e) => {
+  // An enrollment whose participant is gone cannot be shown or acted on.
+  const list = enrollments.filter((e) => person.has(key(e.participantId))).map((e) => {
     const p = person.get(key(e.participantId));
     return {
       _id: e._id,

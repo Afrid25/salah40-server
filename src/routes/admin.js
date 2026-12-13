@@ -3,6 +3,7 @@ import { AttendanceRequest, AuditLog, ConsentRecord, Cycle, Enrollment, Particip
 import { allow, body, idParam } from '../middleware/index.js';
 import { todayIn } from '../domain/dates.js';
 import { badRequest, conflict, notFound, unprocessable } from '../errors.js';
+import { withLinks } from '../domain/links.js';
 import { audit, inTx } from '../services/audit.js';
 import { authorizeMentor, changeAccess, listMentors } from '../services/mentors.js';
 import { createSeries, pauseNext, resume } from '../services/cycles.js';
@@ -119,7 +120,8 @@ function oversightRoutes(r, admin) {
   });
   r.get('/reviews', admin, async (req, res) => {
     const { limit, skip } = paging(req.query);
-    ok(res, await Review.find({ status: 'OPEN' }).sort({ createdAt: 1 }).skip(skip).limit(limit).populate('recordId', '-history').lean());
+    const open = await Review.find({ status: 'OPEN' }).sort({ createdAt: 1 }).skip(skip).limit(limit).populate('recordId', '-history').lean();
+    ok(res, withLinks(open, 'recordId'));
   });
   /** What waits for somebody: children's submissions for their mentors, and flagged records for the Admin. */
   r.get('/waiting', admin, async (_req, res) => {

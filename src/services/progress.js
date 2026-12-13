@@ -59,7 +59,9 @@ export async function rankCycle(cycleId, version) {
   ]);
   const names = new Map(participants.map((p) => [String(p._id), p]));
   const byEnrollment = Map.groupBy(records, (r) => String(r.enrollmentId));
-  return denseRank(enrollments.map((e) => {
+  // An enrollment whose participant is gone has no one to rank.
+  const ranked = enrollments.filter((e) => names.has(String(e.participantId)));
+  return denseRank(ranked.map((e) => {
     const person = names.get(String(e.participantId));
     return {
       enrollmentId: String(e._id), participantId: String(e.participantId), code: person.code, displayName: person.displayName,

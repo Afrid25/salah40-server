@@ -1,5 +1,6 @@
 import { Account, MentorAuthorization, Session, User } from '../models/index.js';
 import { conflict, notFound } from '../errors.js';
+import { withLinks } from '../domain/links.js';
 import { audit, inTx } from './audit.js';
 
 /**
@@ -47,10 +48,11 @@ export async function changeAccess(admin, userId, change, reason) {
 
 /** The registry, for the Admin. Every mentor serves every child, so none is left without one. */
 export async function listMentors({ skip, limit }) {
-  const [list, total] = await Promise.all([
+  const [found, total] = await Promise.all([
     MentorAuthorization.find().sort({ email: 1 }).skip(skip).limit(limit).populate('userId', 'name').lean(),
     MentorAuthorization.countDocuments(),
   ]);
+  const list = withLinks(found, 'userId'); // an authorization whose account is gone has no one to show
   const ids = list.map((a) => a.userId._id);
   const joined = new Set((await Account.distinct('userId', { userId: { $in: ids }, providerId: 'google' })).map(String));
   return {

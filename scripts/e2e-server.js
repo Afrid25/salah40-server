@@ -43,10 +43,19 @@ async function backdate({ enrollmentId, days }) {
   await Enrollment.updateOne({ _id: enrollment._id }, { enrolledOn });
 }
 
-const { config } = await startWorld({ APP_ORIGIN: process.env.APP_ORIGIN ?? 'http://localhost:3100', PROXY_SECRET: process.env.PROXY_SECRET ?? '' });
-await setAdmin({ email: 'admin@example.com', name: 'Admin' }, config);
+const world = await startWorld({ APP_ORIGIN: process.env.APP_ORIGIN ?? 'http://localhost:3100', PROXY_SECRET: process.env.PROXY_SECRET ?? '' });
+const { config } = world;
+const addAdmin = () => setAdmin({ email: 'admin@example.com', name: 'Admin' }, config);
+await addAdmin();
 const app = express();
 app.get('/api/e2e/outbox', (_req, res) => res.json(outbox));
+/** Back to how this server starts: an empty database with only the Admin. */
+app.post('/api/e2e/reset', async (_req, res) => {
+  await world.reset();
+  outbox.length = 0;
+  await addAdmin();
+  res.json({});
+});
 app.post('/api/e2e/age', async (_req, res) => { await age(); res.json({}); });
 app.post('/api/e2e/backdate', express.json(), async (req, res) => { await backdate(req.body); res.json({}); });
 app.use(createApp({ config }));

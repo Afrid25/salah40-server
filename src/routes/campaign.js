@@ -3,6 +3,7 @@ import { AttendanceRequest, Cycle, Enrollment, Milestone, Participant, PrayerRec
 import { allow, body, idParam } from '../middleware/index.js';
 import { cycleState, isDate, todayIn } from '../domain/dates.js';
 import { badRequest, notFound } from '../errors.js';
+import { withLinks } from '../domain/links.js';
 import { createParticipant, enrollmentInScope, rename } from '../services/participants.js';
 import { childUsername, createChildLogin, resetChildPassword } from '../services/childLogins.js';
 import { approveDay, completeQaza, review, reviewQaza, submit } from '../services/attendance.js';
@@ -74,7 +75,8 @@ function enrollmentRoutes(r, config) {
       Enrollment.find(filter).sort({ _id: -1 }).skip(skip).limit(limit).select('-writes').populate('participantId', 'code displayName archivedAt consentStatus publicName publicCode').lean(),
       Enrollment.countDocuments(filter),
     ]);
-    ok(res, isStaff(req.user) ? await withAdders(list) : list, { total, page, limit });
+    const complete = withLinks(list, 'participantId');
+    ok(res, isStaff(req.user) ? await withAdders(complete) : complete, { total, page, limit });
   });
 
   const scoped = (req) => enrollmentInScope(req.user, req.params.id);
@@ -150,7 +152,7 @@ function requestRoutes(r, config) {
       .select('enrollmentId date prayer kind location congregation source late submittedOn submittedBy createdAt')
       .populate('submittedBy', 'name role')
       .populate({ path: 'enrollmentId', select: 'participantId', populate: { path: 'participantId', select: 'displayName code' } }).lean();
-    ok(res, list);
+    ok(res, withLinks(list, 'enrollmentId.participantId'));
   });
   /** One participant's one day, accepted together. Each is still its own record and audit entry. */
   r.post('/enrollments/:id/requests/approve-day', allow('MENTOR'), body(schemas.approveDay), async (req, res) => {
