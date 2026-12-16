@@ -1,5 +1,5 @@
 import { AttendanceRequest, Cycle, Enrollment, Participant, PrayerRecord, QazaRecord, User } from '../models/index.js';
-import { accountTypeFor } from '../domain/rules.js';
+import { PRAYERS, accountTypeFor } from '../domain/rules.js';
 import { todayIn } from '../domain/dates.js';
 import { notFound } from '../errors.js';
 
@@ -61,8 +61,7 @@ async function reviewsOf(enrollmentIds) {
 }
 
 /** How many participants in the cycle have anything waiting: the number on the Verify tab. */
-async function waitingIn(cycleId) {
-  const enrollmentId = { $in: await Enrollment.distinct('_id', { cycleId }) };
+async function waitingIn(enrollmentId) {
   const [asks, completions] = await Promise.all([
     AttendanceRequest.distinct('enrollmentId', { status: 'PENDING', enrollmentId }),
     QazaRecord.distinct('enrollmentId', { status: 'COMPLETION_PENDING', enrollmentId }),
@@ -71,10 +70,25 @@ async function waitingIn(cycleId) {
 }
 
 /**
+ * Per prayer on one day: verified records at the mosque in congregation, and submissions still waiting.
+ * One aggregation on each collection, both on indexed fields (enrollmentId with date, or status).
+ */
+async function prayerCounts(enrollmentId, date) {
+  const count = (model, match) => model.aggregate([{ $match: { enrollmentId, date, ...match } }, { $group: { _id: '$prayer', n: { $sum: 1 } } }]);
+  const [done, asked] = await Promise.all([
+    count(PrayerRecord, { verification: 'VERIFIED', kind: 'ON_TIME', location: 'MOSQUE', congregation: true }),
+    count(AttendanceRequest, { status: 'PENDING' }),
+  ]);
+  const of = (rows, prayer) => rows.find((r) => r._id === prayer)?.n ?? 0;
+  return Object.fromEntries(PRAYERS.map((p) => [p, { mosque: of(done, p), pending: of(asked, p) }]));
+}
+
+/**
  * Everyone enrolled in one cycle, for any active mentor (owner decision, 2026-12-12), each with what
  * the lists need: who added them, whether they have a login, whether they are of campaign age, one
  * day's prayers and what waits for review. Read only; never a password or a birth date.
  * With an enrollment id instead of a cycle, the same for that one participant, in their cycle.
+ * For a whole cycle, `prayers` also counts each prayer of the day shown; `total` is how many are enrolled.
  */
 export async function rosterOf({ cycleId, enrollmentId }, { skip, limit }, config, now) {
   const one = enrollmentId && await Enrollment.findById(enrollmentId).select('cycleId').lean();
@@ -82,15 +96,17 @@ export async function rosterOf({ cycleId, enrollmentId }, { skip, limit }, confi
   const cycle = await Cycle.findById(one ? one.cycleId : cycleId).lean();
   if (!cycle) throw notFound();
   const filter = { cycleId: cycle._id, ...(one && { _id: one._id }) };
-  const [enrollments, total, waiting] = await Promise.all([
+  const date = shownDay(cycle, todayIn(config.TIME_ZONE, now));
+  const inCycle = { $in: await Enrollment.distinct('_id', { cycleId: cycle._id }) };
+  const [enrollments, total, waiting, prayers] = await Promise.all([
     Enrollment.find(filter).sort({ _id: -1 }).skip(skip).limit(limit).select('participantId mentorId').lean(),
     Enrollment.countDocuments(filter),
-    waitingIn(cycle._id),
+    waitingIn(inCycle),
+    one ? undefined : prayerCounts(inCycle, date),
   ]);
   const people = await Participant.find({ _id: { $in: enrollments.map((e) => e.participantId) } })
     .select('displayName code archivedAt birthDate userId').lean();
   const ids = enrollments.map((e) => e._id);
-  const date = shownDay(cycle, todayIn(config.TIME_ZONE, now));
   const [logins, adders, day, reviews] = await Promise.all([
     fieldOf(people.map((p) => p.userId).filter(Boolean), 'username'),
     fieldOf(enrollments.map((e) => e.mentorId), 'name'),
@@ -111,5 +127,5 @@ export async function rosterOf({ cycleId, enrollmentId }, { skip, limit }, confi
       review: reviews(e._id),
     };
   });
-  return { list, total, date, waiting };
+  return { list, total, date, waiting, prayers };
 }

@@ -204,6 +204,14 @@ export async function reviewQaza(mentor, enrollment, qazaId, accepted, config, n
   });
 }
 
+/** Voids a verified record, keeping its old values in history. An Admin's correction and a mentor's undo both go through here. */
+async function voidRecord(record, session) {
+  await PrayerRecord.updateOne({ _id: record._id }, { $set: { verification: 'VOIDED' }, $push: { history: snapshot(record) } }, { session });
+  if (record.kind === 'QAZA') {
+    await QazaRecord.updateOne({ enrollmentId: record.enrollmentId, originalDate: record.date, prayer: record.prayer }, { status: 'VOIDED' }, { session });
+  }
+}
+
 /** An Admin correction. Ranks follow automatically; they cannot be set here or anywhere. */
 export async function correct(admin, recordId, { action, location, congregation, reason }) {
   return inTx(async (session) => {
@@ -215,11 +223,30 @@ export async function correct(admin, recordId, { action, location, congregation,
     if (cycle.finalizedAt) throw unprocessable('CYCLE_FINALIZED');
     if (action === 'AMEND' && record.kind === 'QAZA') throw unprocessable('NOT_AMENDABLE');
     const $set = action === 'VOID' ? { verification: 'VOIDED' } : { location, congregation };
-    await PrayerRecord.updateOne({ _id: record._id }, { $set, $push: { history: snapshot(record) } }, { session });
-    if (action === 'VOID' && record.kind === 'QAZA') {
-      await QazaRecord.updateOne({ enrollmentId: record.enrollmentId, originalDate: record.date, prayer: record.prayer }, { status: 'VOIDED' }, { session });
-    }
+    if (action === 'VOID') await voidRecord(record, session);
+    else await PrayerRecord.updateOne({ _id: record._id }, { $set, $push: { history: snapshot(record) } }, { session });
     const before = { location: record.location, congregation: record.congregation, verification: record.verification };
     await audit(admin, 'RECORD_CORRECTED', { targetId: record.id, cycleId: cycle._id, reason, details: { before, after: $set } }, session);
+  });
+}
+
+/** A mentor may take back their own record this soon after making it. Later, only an Admin correction can. */
+export const UNDO_WINDOW_MS = 2 * 60 * 1000;
+
+/** Voids the record a mentor's own submission made, within the window. `requestId` is what the save answered with. */
+export async function undo(mentor, requestId, now = new Date()) {
+  return inTx(async (session) => {
+    const request = await AttendanceRequest.findOne({ _id: requestId, source: 'MENTOR' }).session(session);
+    if (!request) throw notFound();
+    if (!request.submittedBy.equals(mentor._id)) throw forbidden('NOT_YOUR_RECORD');
+    if (now.getTime() - request.createdAt.getTime() > UNDO_WINDOW_MS) throw unprocessable('UNDO_EXPIRED');
+    const record = await PrayerRecord.findOne({ requestId: request._id, verification: 'VERIFIED' }).session(session);
+    if (!record) throw notFound();
+    const enrollment = await Enrollment.findById(record.enrollmentId).session(session);
+    await claim(enrollment, session);
+    const cycle = await Cycle.findById(enrollment.cycleId).session(session);
+    if (cycle.finalizedAt) throw unprocessable('CYCLE_FINALIZED');
+    await voidRecord(record, session);
+    await audit(mentor, 'RECORD_UNDONE', { targetId: record.id, cycleId: cycle._id, details: { requestId: String(request._id) } }, session);
   });
 }

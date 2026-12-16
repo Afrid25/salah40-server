@@ -6,7 +6,7 @@ import { badRequest, notFound, unprocessable } from '../errors.js';
 import { withLinks } from '../domain/links.js';
 import { createParticipant, enrollmentInScope, rename } from '../services/participants.js';
 import { childUsername, createChildLogin, resetChildPassword } from '../services/childLogins.js';
-import { approveDay, completeQaza, review, reviewQaza, submit } from '../services/attendance.js';
+import { approveDay, completeQaza, review, reviewQaza, submit, undo } from '../services/attendance.js';
 import { liveRanking, progressOf, publicEntries, syncMilestones, topThree } from '../services/progress.js';
 import { tryCatchUp } from '../services/daily.js';
 import { rosterOf } from '../services/roster.js';
@@ -159,6 +159,11 @@ function requestRoutes(r, config) {
   r.post('/enrollments/:id/requests/approve-day', allow('MENTOR'), body(schemas.approveDay), async (req, res) => {
     ok(res, await approveDay(req.user, await enrollmentInScope(req.user, req.params.id), req.body, config));
   });
+  /** A mentor takes back their own quick record, within two minutes. */
+  r.post('/requests/:id/undo', allow('MENTOR'), async (req, res) => {
+    await undo(req.user, req.params.id);
+    ok(res);
+  });
   r.post('/requests/:id/review', allow('MENTOR'), body(schemas.review), async (req, res) => {
     const done = await review(req.user, req.params.id, req.body.decision, req.body.reason, config);
     ok(res, { status: done.status });
@@ -173,8 +178,8 @@ function rosterRoutes(r, config) {
     if (enrollmentId === undefined ? !isId(cycleId) : !isId(enrollmentId) || cycleId !== undefined) throw badRequest('INVALID_INPUT');
     const { limit, page, skip } = paging(req.query);
     const which = enrollmentId === undefined ? { cycleId: String(cycleId) } : { enrollmentId: String(enrollmentId) };
-    const { list, total, date, waiting } = await rosterOf(which, { skip, limit }, config);
-    ok(res, list, { total, page, limit, date, waiting });
+    const { list, total, date, waiting, prayers } = await rosterOf(which, { skip, limit }, config);
+    ok(res, list, { total, page, limit, date, waiting, ...(prayers && { prayers }) });
   });
 }
 
