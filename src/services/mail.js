@@ -1,4 +1,3 @@
-import nodemailer from 'nodemailer';
 import { AppError } from '../errors.js';
 
 /** Every email sent while testing, in order. */
@@ -20,8 +19,12 @@ export function createMailer({ NODE_ENV, SMTP_URL, MAIL_FROM }) {
     };
   }
   if (!SMTP_URL) return async ({ to, subject, text }) => console.info(`\n--- Email to ${to}: ${subject}\n${text}\n---\n`);
-  const transport = nodemailer.createTransport(SMTP_URL, { ...TIMEOUTS, from: MAIL_FROM });
-  return (message) => transport.sendMail(message);
+  // Loaded when the first email goes out, not on every cold start of the API.
+  let transport;
+  return async (message) => {
+    transport ??= (await import('nodemailer')).default.createTransport(SMTP_URL, { ...TIMEOUTS, from: MAIL_FROM });
+    return transport.sendMail(message);
+  };
 }
 
 const MAX_DETAIL = 300;
