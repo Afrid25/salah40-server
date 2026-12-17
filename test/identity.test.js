@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import mongoose from 'mongoose';
-import { Account, AuditLog, Session, User, ConsentRecord, Enrollment, MentorAuthorization, Participant, SignInLock } from '../src/models/index.js';
+import { Account, AuditLog, Session, User, Enrollment, MentorAuthorization, Participant, SignInLock } from '../src/models/index.js';
 import { mayUse } from '../src/services/access.js';
 import { setAdmin } from '../src/services/admins.js';
 import { createChildLogin, resetChildPassword } from '../src/services/childLogins.js';
@@ -148,7 +148,7 @@ describe("children's logins", () => {
   const create = (data = {}, who = teacher, c = child) => createChildLogin(who.user, c.enrollment.id, { ...login, ...data }, w.config);
   const reset = (password = NEW_PASSWORD, who = teacher) => resetChildPassword(who.user, child.enrollment.id, password);
   const fresh = async (extra = {}) => {
-    const made = await makeParticipant(w.url, teacher, cycle, { consentStatus: 'NONE', ...extra });
+    const made = await makeParticipant(w.url, teacher, cycle, extra);
     await Participant.updateOne({ _id: made.participant._id }, { $unset: { userId: 1 } });
     await User.deleteOne({ _id: made.user._id });
     await Account.deleteMany({ userId: made.user._id });
@@ -162,17 +162,15 @@ describe("children's logins", () => {
   });
   const theChild = () => Participant.findById(child.participant._id);
 
-  test('the mentor creates it, without any consent, and the child can sign in', async () => {
+  test('the mentor creates it, and the child can sign in', async () => {
     assert.deepEqual(await create(), { username: 'rahim.1' });
     assert.equal((await childSignIn('RAHIM.1')).status, 200);
     const participant = await theChild();
     const user = await User.findById(participant.userId);
-    assert.deepEqual([participant.consentStatus, user.role, user.status], ['NONE', 'PARTICIPANT', 'ACTIVE']);
+    assert.deepEqual([user.role, user.status], ['PARTICIPANT', 'ACTIVE']);
     assert.match(user.email, /^[0-9a-f]{32}@child\.salah40\.invalid$/);
     assert.match((await Account.findOne({ userId: user._id })).password, /^\$argon2id\$/);
-    assert.equal(await ConsentRecord.countDocuments(), 0);
     assert.ok(await AuditLog.exists({ action: 'CHILD_LOGIN_CREATED', actorId: teacher.user._id, targetId: participant.id }));
-    assert.equal(await AuditLog.countDocuments({ action: /^CONSENT_/ }), 0);
   });
   test('the username is not the real name, and is well formed', async () => {
     await Participant.updateOne({ _id: child.participant._id }, { displayName: 'Rahim Uddin' });
@@ -184,8 +182,8 @@ describe("children's logins", () => {
     await create();
     const second = await fresh();
     await assert.rejects(create({ username: 'RAHIM.1' }, teacher, second), /USERNAME_TAKEN/);
-    const { userId, consentStatus } = await Participant.findById(second.participant._id);
-    assert.deepEqual([userId, consentStatus], [undefined, 'NONE']);
+    const { userId } = await Participant.findById(second.participant._id);
+    assert.equal(userId, undefined);
     assert.equal(await Account.countDocuments({ providerId: 'credential' }), 1);
     await assert.rejects(create({ username: 'again' }), /ALREADY_EXISTS/);
   });
@@ -230,7 +228,7 @@ describe("children's logins", () => {
     const everything = JSON.stringify([results, printed.map((m) => m.calls.map((c) => c.arguments)), await AuditLog.find().lean(), await User.find().lean(), await Account.find().lean(), await SignInLock.find().lean()]);
     for (const secret of [PASSWORD, NEW_PASSWORD]) assert.ok(!everything.includes(secret));
   });
-  test('an archived child is refused; a status left by a consent withdrawal before BR-62 is not', async () => {
+  test('an archived child is refused; a suspended login status alone is not', async () => {
     await create();
     await User.updateOne({ username: 'rahim.1' }, { status: 'SUSPENDED' });
     assert.equal((await childSignIn('rahim.1')).status, 200);

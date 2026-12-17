@@ -7,11 +7,6 @@ export const MILESTONE_DAYS = 7;
 /** Confirmed rule: Qaza may be completed up to the end of the following day. Not configurable. */
 export const QAZA_GRACE_DAYS = 1;
 
-/** Deprecated (BR-62): how consent was recorded before it stopped being required. Kept to read old ConsentRecords. */
-export const CONSENT_METHODS = Object.freeze(['PAPER_FORM']);
-/** Deprecated (BR-62): a mentor's tick when creating a child's login, in old ConsentRecords. */
-export const MENTOR_CONSENT = 'MENTOR_CONFIRMED';
-
 /** Children have no email. This one only fills the field, and no mail server can ever own it. */
 export const CHILD_EMAIL_DOMAIN = '@child.salah40.invalid';
 

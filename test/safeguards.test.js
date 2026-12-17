@@ -1,7 +1,7 @@
-// Ranking precedence, taking part without a consent record (BR-62), and children's privacy.
+// Ranking precedence, children's login and enrolment, and children's privacy.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { AuditLog, ConsentRecord, Cycle, Enrollment, MentorAuthorization, Participant, PrayerRecord, User } from '../src/models/index.js';
+import { AuditLog, Cycle, Enrollment, MentorAuthorization, Participant, PrayerRecord, User } from '../src/models/index.js';
 import { PRAYERS } from '../src/domain/rules.js';
 import { addDays, cycleEnd } from '../src/domain/dates.js';
 import { finalize } from '../src/services/results.js';
@@ -109,59 +109,17 @@ describe('Qaza deadline', () => {
   });
 });
 
-describe('consent is not required (BR-62)', () => {
+describe('a child takes part and can be removed', () => {
   const born = () => `${Number(cycle.startDate.slice(0, 4)) - 10}-01-01`;
-  /** As saved before BR-62: no consent field at all, an unknown PENDING, or WITHDRAWN with a ConsentRecord. */
-  const LEGACY = { missing: { $unset: { consentStatus: 1 } }, pending: { $set: { consentStatus: 'PENDING' } }, withdrawn: { $set: { consentStatus: 'WITHDRAWN' } } };
-  const legacy = async (kind, c) => {
-    await Participant.collection.updateOne({ _id: c.participant._id }, LEGACY[kind]);
-    if (kind === 'withdrawn') {
-      await ConsentRecord.create({ participantId: c.participant._id, status: 'WITHDRAWN', reason: 'Parent asked', recordedBy: admin.user._id });
-      await User.updateOne({ _id: c.user._id }, { status: 'SUSPENDED' }); // what a withdrawal did to the login
-    }
-    return c;
-  };
-  const stored = async () => (await Participant.collection.find({}, { projection: { consentStatus: 1 } }).sort({ _id: 1 }).toArray()).map((p) => p.consentStatus ?? 'missing');
-
-  test('children without consent are recorded, report, sign in, are reviewed and are ranked; their history is left alone', async () => {
-    const children = [await legacy('missing', child), await legacy('pending', await makeParticipant(w.url, mentor, cycle)), await legacy('withdrawn', await makeParticipant(w.url, mentor, cycle))];
-    const before = await stored();
-    for (const [i, c] of children.entries()) {
-      expect(await signIn(w.url, c.user).then((api) => api.get('/cycles')), 200);
-      expect(await new Client(w.url).childSignIn(c.user.username), 200);
-      expect(await mentor.api.post(`${at(c)}/attendance`, entry({ prayer: PRAYERS[i] })), 200);
-      const own = expect(await c.api.post(`${at(c)}/attendance`, entry({ prayer: 'ISHA' })), 200);
-      assert.equal(own.data.status, 'PENDING');
-      expect(await mentor.api.post(`/requests/${own.data.id}/review`, { decision: 'ACCEPTED' }), 200);
-      expect(await admin.api.put(`/admin/participants/${c.participant.id}/public-name`, { publicName: `Falcon ${i}` }), 200);
-    }
-    const seen = (await mentor.api.get(`/cycles/${cycle.id}/top`)).data.map((e) => e.label).sort();
-    assert.deepEqual(seen, ['Falcon 0', 'Falcon 1', 'Falcon 2']);
-    expect(await admin.api.put(`/admin/participants/${child.participant.id}/public-name`, { publicName: null }), 200);
-    assert.ok((await mentor.api.get(`/cycles/${cycle.id}/top`)).data.some((e) => e.label === child.participant.publicCode));
-    assert.equal(await PrayerRecord.countDocuments({ verification: 'VERIFIED' }), 6);
-    assert.deepEqual(await stored(), before);
-    assert.deepEqual(before, ['missing', 'PENDING', 'WITHDRAWN']);
-    assert.equal(await ConsentRecord.countDocuments(), 1);
-    assert.equal(await AuditLog.countDocuments({ action: /^CONSENT_/ }), 0);
-  });
-  test('a new child takes part, gets a login without any tick, and can be enrolled again', async () => {
+  test('a new child takes part, gets a login, and can be enrolled again', async () => {
     const { id, enrollmentId } = (await mentor.api.post('/participants', { displayName: 'New Child', birthDate: born(), cycleId: cycle.id })).data;
-    await Participant.collection.updateOne({ _id: Participant.castObject({ _id: id })._id }, { $set: { consentStatus: 'PENDING' } });
     expect(await mentor.api.post(`/enrollments/${enrollmentId}/attendance`, entry()), 200);
     expect(await mentor.api.post(`/enrollments/${enrollmentId}/login`, { username: 'new.heron', password: 'correct horse battery' }), 200);
     expect(await new Client(w.url).childSignIn('new.heron', 'correct horse battery'), 200);
     const next = await makeCycle(-3);
     expect(await admin.api.post('/admin/enrollments', { participantId: id, cycleId: next.id, mentorId: mentor.user.id }), 200);
-    assert.equal(await ConsentRecord.countDocuments(), 0);
   });
-  test('an older page that still sends the consent tick is not refused', async () => {
-    const { enrollmentId } = (await mentor.api.post('/participants', { displayName: 'Karim Old', birthDate: born(), cycleId: cycle.id })).data;
-    expect(await mentor.api.post(`/enrollments/${enrollmentId}/login`, { username: 'old.page', password: 'correct horse battery', consent: true }), 200);
-    assert.equal(await ConsentRecord.countDocuments(), 0);
-  });
-  test('the consent routes are gone; a guardian objection is an archive, which still ends everything', async () => {
-    for (const method of ['GET', 'POST']) expect(await admin.api.call(method, `/admin/participants/${child.participant.id}/consent`, method === 'POST' ? { status: 'GRANTED' } : undefined), 404);
+  test('archiving a child ends everything', async () => {
     await remove();
     expect(await child.api.get('/cycles'), 401);
     expect(await new Client(w.url).childSignIn(child.user.username), 403, 'ACCESS_ENDED');

@@ -11,8 +11,7 @@ const USERNAME = '/sign-in/username';
 /**
  * Checked at sign-in and on every request. An Admin must still be listed in ADMIN_EMAILS. A mentor
  * needs the Admin's authorization, and a session no older than it. Without a session, says whether
- * the account itself may be used. A child may sign in unless archived: their login's status may still
- * say SUSPENDED from a consent withdrawal, which no longer counts (BR-62).
+ * the account itself may be used. A child may sign in unless archived.
  */
 export async function mayUse(user, config, session = null) {
   if (user.role === 'PARTICIPANT' && user.participantId) return Boolean(await Participant.exists({ _id: user.participantId, archivedAt: null }));

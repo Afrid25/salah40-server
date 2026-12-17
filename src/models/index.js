@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { CONSENT_METHODS, LOCATIONS, MENTOR_CONSENT, PRAYERS } from '../domain/rules.js';
+import { LOCATIONS, PRAYERS } from '../domain/rules.js';
 
 const { Schema, model } = mongoose;
 const id = (ref) => ({ type: Schema.Types.ObjectId, ref });
@@ -73,25 +73,10 @@ export const Participant = make('Participant', {
   // Shown to other participants. The code above is a login name, so it never is.
   publicCode: req(String, { unique: true }),
   publicName: String, // a nickname the Admin approved
-  // Deprecated (BR-62): consent is no longer required, read or written. Kept as history; never edit it.
-  consentStatus: oneOf(['NONE', 'GRANTED', 'WITHDRAWN'], { default: 'NONE' }),
   createdBy: id('User'),
   userId: id('User'),
   archivedAt: Date,
 }, [[{ userId: 1 }, { unique: true, partialFilterExpression: { userId: { $type: 'objectId' } } }], [{ displayName: 1, birthDate: 1 }]]);
-
-/**
- * Deprecated (BR-62): consent is no longer required, and nothing new is written here. Kept as history
- * of the consent decisions made before; never edited or deleted. Holds nothing about the guardian.
- */
-export const ConsentRecord = make('ConsentRecord', {
-  participantId: { ...id('Participant'), required: true },
-  status: req(String, { enum: ['GRANTED', 'WITHDRAWN'] }),
-  method: oneOf([...CONSENT_METHODS, MENTOR_CONSENT]),
-  consentDate: String, // the date on the form
-  reason: String,
-  recordedBy: { ...id('User'), required: true },
-}, [[{ participantId: 1, createdAt: 1 }]]);
 
 // --- Campaign
 export const Series = make('Series', {

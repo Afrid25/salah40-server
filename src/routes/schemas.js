@@ -15,11 +15,11 @@ const placed = { location: z.enum(LOCATIONS), congregation: z.boolean() };
 const noHomeCongregation = (schema, exempt = () => false) =>
   schema.refine((v) => exempt(v) || v.location === 'MOSQUE' || !v.congregation, { path: ['congregation'] });
 
+
 export const schemas = {
   prayerLocation: z.strictObject({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }),
   publicName: z.strictObject({ publicName: z.string().trim().min(1).max(30).nullable() }),
-  // `consent` is no longer asked for (BR-62); an older page may still send it, so it is accepted and ignored.
-  childLogin: z.strictObject({ username: z.string().trim().toLowerCase().regex(USERNAME), password, consent: z.unknown().optional() }),
+  childLogin: z.strictObject({ username: z.string().trim().toLowerCase().regex(USERNAME), password }),
   childPassword: z.strictObject({ password }),
   changePassword: z.strictObject({ currentPassword: z.string().min(1).max(MAX_PASSWORD), newPassword: password }),
   rename: z.strictObject({ displayName: name }),
