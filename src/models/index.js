@@ -35,6 +35,13 @@ export const Session = owned('Session', 'session', {
   userAgent: String,
 });
 
+/** Email-verification and password-reset tokens. BetterAuth only sweeps expired ones when it happens to read, so the database drops them itself. */
+export const Verification = owned('Verification', 'verification', {
+  identifier: req(String),
+  value: req(String),
+  expiresAt: req(Date, { expires: 0 }),
+});
+
 /** How a user signs in: 'google', or 'credential' with a password. */
 export const Account = owned('Account', 'account', {
   userId: { ...id('User'), required: true },
