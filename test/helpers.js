@@ -73,6 +73,7 @@ export class Client {
   post(path, data = {}) { return this.call('POST', path, data); }
   put(path, data) { return this.call('PUT', path, data); }
   patch(path, data) { return this.call('PATCH', path, data); }
+  delete(path) { return this.call('DELETE', path); }
   childSignIn(username, password = PASSWORD) { return this.post('/auth/sign-in/username', { username, password }); }
 }
 

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { LOCATIONS, PRAYERS } from '../domain/rules.js';
+import { REPORT_DESCRIPTION_MAX, REPORT_NAME_MAX, REPORT_STATUSES } from '../domain/weeklyReports.js';
 
 const { Schema, model } = mongoose;
 const id = (ref) => ({ type: Schema.Types.ObjectId, ref });
@@ -188,6 +189,15 @@ export const RankingSnapshot = make('RankingSnapshot', {
   rulesVersion: req(Number),
   entries: [Schema.Types.Mixed],
 });
+
+/** The weekly report's input only. The image and PDF are made in the browser and never stored. */
+export const WeeklyReport = make('WeeklyReport', {
+  startDate: req(String),
+  endDate: req(String),
+  items: [new Schema({ name: req(String, { maxlength: REPORT_NAME_MAX }), description: { type: String, maxlength: REPORT_DESCRIPTION_MAX, default: '' } }, { _id: false })],
+  status: oneOf(REPORT_STATUSES, { default: 'draft' }),
+  createdBy: { ...id('User'), required: true },
+}, [[{ status: 1, startDate: -1 }]]);
 
 // --- Settings the Admin may change. One document per setting, named by its _id.
 export const Setting = model('Setting', new Schema({ _id: String, value: Schema.Types.Mixed, updatedBy: id('User') }, { timestamps: true }));

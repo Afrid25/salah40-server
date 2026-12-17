@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isDate } from '../domain/dates.js';
 import { LOCATIONS, PRAYERS } from '../domain/rules.js';
+import { REPORT_DESCRIPTION_MAX, REPORT_MAX_ROWS, REPORT_MIN_ROWS, REPORT_NAME_MAX, REPORT_STATUSES } from '../domain/weeklyReports.js';
 import { MAX_PASSWORD, MIN_PASSWORD, USERNAME } from '../services/childLogins.js';
 
 const id = z.string().regex(/^[0-9a-f]{24}$/i);
@@ -15,8 +16,12 @@ const placed = { location: z.enum(LOCATIONS), congregation: z.boolean() };
 const noHomeCongregation = (schema, exempt = () => false) =>
   schema.refine((v) => exempt(v) || v.location === 'MOSQUE' || !v.congregation, { path: ['congregation'] });
 
+const reportRow = z.strictObject({ name: z.string().trim().min(1).max(REPORT_NAME_MAX), description: z.string().trim().max(REPORT_DESCRIPTION_MAX).default('') });
 
 export const schemas = {
+  weeklyReport: z.strictObject({
+    startDate: date, endDate: date, items: z.array(reportRow).min(REPORT_MIN_ROWS).max(REPORT_MAX_ROWS), status: z.enum(REPORT_STATUSES).default('draft'),
+  }).refine((v) => v.startDate <= v.endDate, { path: ['endDate'], message: 'before start' }),
   prayerLocation: z.strictObject({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }),
   publicName: z.strictObject({ publicName: z.string().trim().min(1).max(30).nullable() }),
   childLogin: z.strictObject({ username: z.string().trim().toLowerCase().regex(USERNAME), password }),

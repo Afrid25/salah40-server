@@ -12,6 +12,7 @@ import { tryCatchUp } from '../services/daily.js';
 import { rosterOf } from '../services/roster.js';
 import { audit } from '../services/audit.js';
 import { timesOn } from '../services/prayerTimes.js';
+import { weeklyReportRoutes } from './weeklyReports.js';
 import { ok, paging } from './http.js';
 import { schemas } from './schemas.js';
 
@@ -204,6 +205,7 @@ export function campaignRoutes(config) {
   childLoginRoutes(r, config);
   requestRoutes(r, config);
   rosterRoutes(r, config);
+  r.use(weeklyReportRoutes());
   prayerTimeRoutes(r, config);
   return r;
 }
