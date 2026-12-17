@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { ENTRY_TYPES, FUNDS, MAX_NOTE, NOTICE_BODY_MAX, NOTICE_TITLE_MAX } from '../domain/funds.js';
 import { LOCATIONS, PRAYERS } from '../domain/rules.js';
 import { REPORT_DESCRIPTION_MAX, REPORT_NAME_MAX, REPORT_STATUSES } from '../domain/weeklyReports.js';
 
@@ -189,6 +190,28 @@ export const RankingSnapshot = make('RankingSnapshot', {
   rulesVersion: req(Number),
   entries: [Schema.Types.Mixed],
 });
+
+// --- Money and notices. A fund's entries are only ever added: a mistake is answered by a reversing entry.
+export const FundEntry = make('FundEntry', {
+  fund: req(String, { enum: FUNDS }),
+  type: req(String, { enum: ENTRY_TYPES }),
+  amount: req(Number, { min: 1, validate: Number.isInteger }),
+  date: req(String),
+  note: { type: String, maxlength: MAX_NOTE, default: '' },
+  createdBy: { ...id('User'), required: true },
+  reversesId: id('FundEntry'),
+}, [
+  [{ fund: 1, date: -1, createdAt: -1 }],
+  [{ reversesId: 1 }, { unique: true, partialFilterExpression: { reversesId: { $type: 'objectId' } } }], // reversed once, at most
+]);
+
+export const Notice = make('Notice', {
+  title: req(String, { maxlength: NOTICE_TITLE_MAX }),
+  body: req(String, { maxlength: NOTICE_BODY_MAX }),
+  expiresOn: String, // the last day it shows, or none
+  isPinned: { type: Boolean, default: false },
+  createdBy: { ...id('User'), required: true },
+}, [[{ isPinned: -1, createdAt: -1 }]]);
 
 /** The weekly report's input only. The image and PDF are made in the browser and never stored. */
 export const WeeklyReport = make('WeeklyReport', {

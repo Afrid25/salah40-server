@@ -15,6 +15,7 @@ import { correct } from '../services/attendance.js';
 import { liveRanking, publicEntries } from '../services/progress.js';
 import { ensureSnapshot, finalize, privateCsv, shareableCsv, withAwards } from '../services/results.js';
 import * as deletion from '../services/deletion.js';
+import { adminFeedRoutes } from './feed.js';
 import { ok, paging } from './http.js';
 import { schemas } from './schemas.js';
 
@@ -204,5 +205,6 @@ export function adminRoutes(config, auth) {
   cycleRoutes(r, admin, config);
   participantRoutes(r, admin, config);
   oversightRoutes(r, admin);
+  r.use(adminFeedRoutes(config));
   return r;
 }
