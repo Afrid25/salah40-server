@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { AuditLog, PrayerRecord } from '../src/models/index.js';
-import { UNDO_WINDOW_MS, submit, undo } from '../src/services/attendance.js';
+import { TAP_SKEW_MS, TAP_TRUST_MS, UNDO_WINDOW_MS, lockTime, submit, undo } from '../src/services/attendance.js';
+import { addDays } from '../src/domain/dates.js';
 import { entry, makeCycle, makeParticipant, makeUser, startWorld, today } from './helpers.js';
 
 const MOSQUE = { lat: 22.4968957, lng: 92.1989695 };
@@ -97,5 +98,67 @@ describe('quick attendance keeps the prayer lock', () => {
     const now = new Date(`${today()}T00:30:00+06:00`);
     assert.equal(await refused(submit(mentor.user, child.enrollment, entry({ prayer: 'ISHA' }), w.config, now)), 'PRAYER_NOT_STARTED');
     assert.equal(await PrayerRecord.countDocuments(), 0);
+  });
+});
+
+describe('a tap made while the phone was offline', () => {
+  const FAJR_TIME = () => new Date(`${today()}T05:30:00+06:00`);
+  test('lockTime trusts a tap from the last 6 hours and counts up to 2 minutes of clock skew as now', () => {
+    const now = new Date('2026-12-17T10:00:00Z');
+    const at = (ms) => new Date(now.getTime() + ms).toISOString();
+    assert.equal(lockTime(at(-60_000), now).toISOString(), at(-60_000));
+    assert.equal(lockTime(at(-TAP_TRUST_MS), now).toISOString(), at(-TAP_TRUST_MS));
+    assert.equal(lockTime(at(1000), now), now);
+    assert.equal(lockTime(at(TAP_SKEW_MS), now), now);
+    assert.equal(lockTime(undefined, now), now);
+  });
+
+  test('lockTime refuses a tap over 6 hours old or more than 2 minutes in the future', () => {
+    const now = new Date('2026-12-17T10:00:00Z');
+    const at = (ms) => new Date(now.getTime() + ms).toISOString();
+    for (const ms of [-TAP_TRUST_MS - 1, TAP_SKEW_MS + 1, 60 * 60 * 1000]) {
+      assert.throws(() => lockTime(at(ms), now), (e) => e.code === 'TAPPED_AT_OUT_OF_RANGE');
+    }
+  });
+
+  test('a stale or future tappedAt is refused through the API with nothing saved', async () => {
+    const url = `/enrollments/${child.enrollment.id}/attendance`;
+    for (const ms of [-TAP_TRUST_MS - 60_000, TAP_SKEW_MS + 60_000]) {
+      const res = await mentor.api.post(url, entry({ prayer: 'FAJR', tappedAt: new Date(Date.now() + ms).toISOString() }));
+      assert.equal(res.status, 422, res.text);
+    }
+    assert.equal(await PrayerRecord.countDocuments({ enrollmentId: child.enrollment._id }), 0);
+  });
+
+  test('is checked against when it was tapped: a tap before the prayer began is refused when synced later', async () => {
+    assert.equal((await admin.api.put('/admin/prayer-location', MOSQUE)).status, 200);
+    const syncedAt = new Date(FAJR_TIME().getTime() + 60 * 60 * 1000);
+    const early = new Date(`${today()}T03:00:00+06:00`).toISOString();
+    assert.equal(await refused(submit(mentor.user, child.enrollment, entry({ prayer: 'FAJR', tappedAt: early }), w.config, syncedAt)), 'PRAYER_NOT_STARTED');
+    const fine = await submit(mentor.user, child.enrollment, entry({ prayer: 'FAJR', tappedAt: FAJR_TIME().toISOString() }), w.config, syncedAt);
+    assert.equal(fine.status, 'ACCEPTED');
+  });
+
+  test('the same key synced twice is saved once', async () => {
+    const input = entry({ prayer: 'FAJR', tappedAt: new Date(Date.now() - 60_000).toISOString() });
+    const url = `/enrollments/${child.enrollment.id}/attendance`;
+    const first = await mentor.api.post(url, input);
+    const again = await mentor.api.post(url, input);
+    assert.equal(first.status, 200, first.text);
+    assert.equal(again.status, 200, again.text);
+    assert.equal(again.data.id, first.data.id);
+    assert.equal(await PrayerRecord.countDocuments({ enrollmentId: child.enrollment._id }), 1);
+  });
+
+  test('a bad tappedAt is refused as invalid input', async () => {
+    const res = await mentor.api.post(`/enrollments/${child.enrollment.id}/attendance`, entry({ tappedAt: 'yesterday' }));
+    assert.equal(res.status, 400);
+  });
+
+  test('a record synced after its date passed is still late', async () => {
+    const date = addDays(today(), -1);
+    const res = await mentor.api.post(`/enrollments/${child.enrollment.id}/attendance`, entry({ date, tappedAt: new Date(Date.now() - 3600_000).toISOString() }));
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.data.late, true);
   });
 });

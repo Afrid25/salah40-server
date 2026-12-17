@@ -11,6 +11,8 @@ const name = z.string().trim().min(1).max(100);
 const reason = z.string().trim().min(3).max(500);
 const password = z.string().min(MIN_PASSWORD).max(MAX_PASSWORD);
 const prayer = z.enum(PRAYERS);
+/** When the mentor tapped, from a phone that was offline. The server decides how far to believe it. */
+const tappedAt = z.iso.datetime().optional();
 const placed = { location: z.enum(LOCATIONS), congregation: z.boolean() };
 
 /** Congregation means mosque congregation, so it is refused for home prayers. */
@@ -57,8 +59,8 @@ export const schemas = {
   participant: z.strictObject({ displayName: name, birthDate: date, cycleId: id, mentorId: id.optional(), confirmNotDuplicate: z.boolean().optional() }),
   enroll: z.strictObject({ participantId: id, cycleId: id, mentorId: id }),
   attendance: noHomeCongregation(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('ON_TIME'), date, prayer, ...placed, requestKey: z.uuid() }),
-    z.strictObject({ kind: z.literal('QAZA'), date, prayer, requestKey: z.uuid() }),
+    z.strictObject({ kind: z.literal('ON_TIME'), date, prayer, ...placed, requestKey: z.uuid(), tappedAt }),
+    z.strictObject({ kind: z.literal('QAZA'), date, prayer, requestKey: z.uuid(), tappedAt }),
   ]), (v) => v.kind === 'QAZA'),
   review: z.strictObject({ decision: z.enum(['ACCEPTED', 'REJECTED']), reason: reason.optional() })
     .refine((v) => v.decision === 'ACCEPTED' || v.reason, { path: ['reason'] }),

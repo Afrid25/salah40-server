@@ -36,6 +36,24 @@ const sameKeyWon = (user, enrollment, requestKey) => async (error) => {
   throw error;
 };
 
+/** A tap older than this is refused: the lock can no longer be judged fairly. */
+export const TAP_TRUST_MS = 6 * 60 * 60 * 1000;
+/** How far ahead of the server a phone's clock may run before its tap time is refused. */
+export const TAP_SKEW_MS = 2 * 60 * 1000;
+
+/**
+ * When the lock is checked: the phone's tap time, so a tap made offline is judged by when it was made.
+ * A tap up to 2 minutes ahead is clock skew and counts as now; further ahead, or over 6 hours old, is
+ * refused. The day and the lock use the server's clock and TIME_ZONE, never the phone's.
+ */
+export function lockTime(tappedAt, now = new Date()) {
+  if (!tappedAt) return now;
+  const tapped = new Date(tappedAt);
+  const age = now.getTime() - tapped.getTime();
+  if (age < -TAP_SKEW_MS || age > TAP_TRUST_MS) throw unprocessable('TAPPED_AT_OUT_OF_RANGE');
+  return age < 0 ? now : tapped;
+}
+
 /**
  * Saves a submission. A mentor's is accepted at once, because mentors are trusted
  * to have verified it; a participant's waits. The caller cannot choose which.
@@ -47,7 +65,7 @@ export async function submit(user, enrollment, input, config, now) {
   await assertNotArchived(enrollment);
   const cycle = await assertOpen(enrollment, today);
   const { date, prayer, kind } = input;
-  await assertStarted(input, config, now);
+  await assertStarted(input, config, lockTime(input.tappedAt, now));
   if (date < cycle.startDate || date > cycle.endDate || date > today) throw unprocessable('DATE_NOT_ALLOWED');
   if (date < enrollment.enrolledOn) throw unprocessable('BEFORE_ENROLLMENT'); // OQ-14
   const byMentor = user.role === 'MENTOR';
