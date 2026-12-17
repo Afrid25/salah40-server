@@ -1,6 +1,6 @@
 import { AttendanceRequest, Cycle, Enrollment, Participant, PrayerRecord, QazaRecord, User } from '../models/index.js';
 import { PRAYERS, accountTypeFor } from '../domain/rules.js';
-import { todayIn } from '../domain/dates.js';
+import { cycleState, todayIn } from '../domain/dates.js';
 import { notFound } from '../errors.js';
 
 const key = (id) => String(id);
@@ -128,4 +128,22 @@ export async function rosterOf({ cycleId, enrollmentId }, { skip, limit }, confi
     };
   });
   return { list, total, date, waiting, prayers };
+}
+
+/**
+ * Today's attendance by prayer, for everyone signed in: how many of those enrolled were verified at the
+ * mosque in congregation. Only totals, never names. Staff also see what still waits. It is for the cycle
+ * running now, else the last one that ran.
+ */
+export async function todayCounts(config, isStaff, now) {
+  const today = todayIn(config.TIME_ZONE, now);
+  const cycles = await Cycle.find().sort({ startDate: -1 }).limit(50).lean();
+  const state = (c) => cycleState(c, today);
+  const cycle = cycles.find((c) => state(c) === 'ACTIVE') ?? cycles.find((c) => state(c) === 'ENDED') ?? cycles[0];
+  if (!cycle) return null;
+  const date = shownDay(cycle, today);
+  const ids = await Enrollment.distinct('_id', { cycleId: cycle._id });
+  const prayers = await prayerCounts({ $in: ids }, date);
+  const shown = isStaff ? prayers : Object.fromEntries(Object.entries(prayers).map(([p, { mosque }]) => [p, { mosque }]));
+  return { date, total: ids.length, prayers: shown };
 }
