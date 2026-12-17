@@ -4,7 +4,7 @@ import express from 'express';
 import { startWorld } from '../test/helpers.js';
 import { createApp } from '../src/app.js';
 import { addDays, diffDays, todayIn } from '../src/domain/dates.js';
-import { ConsentRecord, Cycle, Enrollment, Participant, PrayerRecord, QazaRecord, User } from '../src/models/index.js';
+import { Cycle, Enrollment, Participant, PrayerRecord, QazaRecord, User } from '../src/models/index.js';
 import { setAdmin } from '../src/services/admins.js';
 import { rollCycles } from '../src/services/cycles.js';
 import { outbox } from '../src/services/mail.js';
@@ -58,17 +58,7 @@ app.post('/api/e2e/reset', async (_req, res) => {
 });
 app.post('/api/e2e/age', async (_req, res) => { await age(); res.json({}); });
 app.post('/api/e2e/backdate', express.json(), async (req, res) => { await backdate(req.body); res.json({}); });
-/** Gives a child the consent state data from before BR-62 may have: none at all, PENDING, or WITHDRAWN. */
-app.post('/api/e2e/legacy-consent', express.json(), async (req, res) => {
-  const { displayName, state } = req.body;
-  const child = await Participant.findOne({ displayName });
-  const change = state === 'missing' ? { $unset: { consentStatus: 1 } } : { $set: { consentStatus: state } };
-  await Participant.collection.updateOne({ _id: child._id }, change);
-  if (state === 'WITHDRAWN') {
-    await ConsentRecord.create({ participantId: child._id, status: 'WITHDRAWN', reason: 'Before BR-62', recordedBy: (await User.findOne({ role: 'ADMIN' }))._id });
-    if (child.userId) await User.updateOne({ _id: child.userId }, { status: 'SUSPENDED' });
-  }
-  res.json({});
-});
 app.use(createApp({ config }));
-app.listen(4100, '127.0.0.1');
+// Longer than the website's proxy keeps an idle socket, so it never reuses one this server just closed.
+const server = app.listen(4100, '127.0.0.1');
+server.keepAliveTimeout = 65_000;
