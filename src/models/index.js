@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { ENTRY_TYPES, FUNDS, MAX_NOTE, NOTICE_BODY_MAX, NOTICE_TITLE_MAX } from '../domain/funds.js';
+import { ENTRY_TYPES, FUNDS, MAX_DONOR, MAX_NOTE, NOTICE_BODY_MAX, NOTICE_TITLE_MAX } from '../domain/funds.js';
 import { LOCATIONS, PRAYERS } from '../domain/rules.js';
 import { REPORT_DESCRIPTION_MAX, REPORT_NAME_MAX, REPORT_STATUSES } from '../domain/weeklyReports.js';
 
@@ -195,9 +195,13 @@ export const RankingSnapshot = make('RankingSnapshot', {
 export const FundEntry = make('FundEntry', {
   fund: req(String, { enum: FUNDS }),
   type: req(String, { enum: ENTRY_TYPES }),
-  amount: req(Number, { min: 1, validate: Number.isInteger }),
-  date: req(String),
-  note: { type: String, maxlength: MAX_NOTE, default: '' },
+  // Money out always has an amount and a day. Money in may be an item with no amount, or a gift on an unknown day.
+  // A reversal copies its original, so it follows the original's rules: only a fresh OUT must have them.
+  amount: { type: Number, min: 1, validate: Number.isInteger, required() { return this.type === 'OUT' && !this.reversesId; } },
+  date: { type: String, default: null, required() { return this.type === 'OUT'; } },
+  note: { type: String, maxlength: MAX_NOTE, default: '' }, // for money in, what was given
+  donorName: { type: String, trim: true, maxlength: MAX_DONOR }, // absent on entries from before names were kept
+  isAnonymous: { type: Boolean, default: false }, // the Admin still sees the name; everyone else sees none
   createdBy: { ...id('User'), required: true },
   reversesId: id('FundEntry'),
 }, [
