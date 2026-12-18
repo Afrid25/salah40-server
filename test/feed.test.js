@@ -15,7 +15,12 @@ beforeEach(async () => {
   cycle = await makeCycle(5);
   child = await makeParticipant(w.url, mentor, cycle);
 });
-const add = (fields = {}, who = admin) => who.api.post('/admin/funds/entries', { fund: 'TABARRUK', type: 'IN', amount: 500, date: today(), note: 'gift', ...fields });
+/** A gift from Aman by default; money out has no giver. `undefined` drops a field. */
+const add = (fields = {}, who = admin) => {
+  const body = { fund: 'TABARRUK', type: 'IN', donorName: 'Aman', amount: 500, date: today(), note: 'gift', ...fields };
+  if (body.type === 'OUT') delete body.donorName;
+  return who.api.post('/admin/funds/entries', body);
+};
 const audited = (action) => AuditLog.countDocuments({ action });
 
 describe('fund balances', () => {
@@ -78,9 +83,85 @@ describe('reversing an entry', () => {
   });
 });
 
+describe('a gift is cash or an item, from someone, on a day or on none', () => {
+  const asMentor = async (query = '') => (await mentor.api.get(`/feed/funds/entries${query}`)).data;
+
+  test('cash needs an amount or a description, an item needs a description, and a day may be unknown', async () => {
+    assert.equal((await add({ amount: undefined, note: '' })).status, 400, 'neither cash nor an item');
+    assert.equal((await add({ amount: undefined, note: '   ' })).status, 400);
+    assert.equal((await add({ donorName: '' })).status, 400, 'no name');
+    assert.equal((await add({ donorName: 'x'.repeat(61) })).status, 400);
+    assert.equal((await add({ note: 'x'.repeat(61) })).status, 400);
+    assert.equal((await add({ type: 'OUT', note: '' })).status, 400, 'an expense says what it was');
+    assert.equal((await add({ type: 'OUT', amount: undefined })).status, 400, 'an expense has an amount');
+    assert.equal((await add({ type: 'OUT', date: null })).status, 400, 'an expense has a day');
+    assert.equal((await add({ amount: 1, note: '', date: null })).status, 200, 'cash with no note or day');
+    assert.equal((await add({ amount: undefined, note: '১ বাক্স চকলেট', date: null })).status, 200, 'an item with no day');
+    assert.equal(await FundEntry.countDocuments(), 2);
+    assert.equal((await FundEntry.findOne({ note: '১ বাক্স চকলেট' })).amount, undefined);
+  });
+
+  test('totals are worked out: cash in, cash out, what is left, and the items; reversed gifts count for nothing', async () => {
+    await add({ amount: 1000 }); await add({ amount: 500 }); await add({ amount: undefined, note: 'chocolate' }); await add({ amount: undefined, note: 'dates' });
+    await add({ type: 'OUT', amount: 300, note: 'bought' }); await add({ fund: 'PRIZE', amount: 40 });
+    const mistake = await add({ amount: 9999 });
+    await admin.api.post(`/admin/funds/entries/${mistake.data.id}/reverse`, { reason: 'typo' });
+    const item = await add({ amount: undefined, note: 'a mistaken item' });
+    await admin.api.post(`/admin/funds/entries/${item.data.id}/reverse`, { reason: 'typo' });
+    const totals = (await child.api.get('/feed/funds')).data;
+    assert.deepEqual(totals.map(({ fund, cashIn, cashOut, balance, itemCount }) => ({ fund, cashIn, cashOut, balance, itemCount })), [
+      { fund: 'TABARRUK', cashIn: 1500, cashOut: 300, balance: 1200, itemCount: 2 },
+      { fund: 'PRIZE', cashIn: 40, cashOut: 0, balance: 40, itemCount: 0 },
+    ]);
+    const { entries, totals: sums } = await asMentor('?fund=TABARRUK');
+    assert.equal(entries.length, 4, 'no reversal, no reversed gift, no expense');
+    assert.deepEqual(sums, { cashIn: 1500, cashOut: 300, balance: 1200, itemCount: 2 });
+    assert.equal((await asMentor()).entries.length, 5, 'both funds when none is named');
+  });
+
+  test('an anonymous giver has no name for a mentor or in a report, but the Admin still sees it', async () => {
+    await add({ donorName: 'Hidden Hasan', isAnonymous: true }); await add({ donorName: 'Open Omar' });
+    const seen = await asMentor('?fund=TABARRUK');
+    assert.deepEqual(seen.entries.map((e) => e.donorName), [null, 'Open Omar']);
+    assert.doesNotMatch(JSON.stringify([seen, (await mentor.api.get('/feed/funds')).data, (await admin.api.get('/feed/funds/entries')).data]), /Hidden Hasan/);
+    const ledger = (await admin.api.get('/admin/funds/ledger?fund=TABARRUK')).data;
+    assert.ok(ledger.some((e) => e.donorName === 'Hidden Hasan' && e.isAnonymous));
+    assert.match((await admin.api.get('/admin/funds/ledger.csv?fund=TABARRUK')).text, /Hidden Hasan/);
+  });
+
+  test('the list is oldest day first with unknown days last, and can be limited by day', async () => {
+    await add({ donorName: 'late', date: '2026-03-10' }); await add({ donorName: 'none', date: null }); await add({ donorName: 'early', date: '2026-03-01' });
+    const names = async (query) => (await asMentor(`?fund=TABARRUK${query}`)).entries.map((e) => e.donorName);
+    assert.deepEqual(await names(''), ['early', 'late', 'none']);
+    assert.deepEqual(await names('&from=2026-03-05'), ['late', 'none']);
+    assert.deepEqual(await names('&from=2026-03-05&includeUndated=false'), ['late']);
+    assert.deepEqual(await names('&to=2026-03-05&includeUndated=false'), ['early']);
+    assert.equal((await mentor.api.get('/feed/funds/entries?fund=OTHER')).status, 400);
+    assert.equal((await mentor.api.get('/feed/funds/entries?from=soon')).status, 400);
+    assert.equal((await mentor.api.get('/feed/funds/entries?includeUndated=maybe')).status, 400);
+  });
+
+  test('an entry from before names were kept still loads, as cash with no name', async () => {
+    await FundEntry.collection.insertOne({ fund: 'PRIZE', type: 'IN', amount: 250, date: '2026-01-02', note: 'old', createdBy: admin._id, createdAt: new Date(), updatedAt: new Date() });
+    const { entries, totals } = await asMentor('?fund=PRIZE');
+    assert.deepEqual(entries.map((e) => [e.donorName, e.amount, e.isAnonymous]), [[null, 250, false]]);
+    assert.equal(totals.cashIn, 250);
+    assert.equal((await admin.api.get('/admin/funds/ledger?fund=PRIZE')).data[0].balanceAfter, 250);
+  });
+});
+
 describe('who may see and change funds', () => {
-  test('a child is refused every fund endpoint', async () => {
-    for (const [method, path, payload] of [['get', '/feed/funds'], ['get', '/admin/funds'], ['get', '/admin/funds/ledger?fund=PRIZE'], ['get', '/admin/funds/ledger.csv?fund=PRIZE'], ['post', '/admin/funds/entries', {}]]) {
+  test('a child sees only the totals, with no names, entries or notes', async () => {
+    await add({ donorName: 'Secret Giver', amount: 70 });
+    const { status, data } = await child.api.get('/feed/funds');
+    assert.equal(status, 200);
+    assert.equal(data.find((f) => f.fund === 'TABARRUK').cashIn, 70);
+    assert.equal(data[0].recent, undefined);
+    assert.doesNotMatch(JSON.stringify(data), /Secret Giver|gift/);
+  });
+
+  test('a child is refused every entry, report and admin fund endpoint', async () => {
+    for (const [method, path, payload] of [['get', '/feed/funds/entries'], ['get', '/feed/funds/entries?fund=PRIZE'], ['get', '/admin/funds'], ['get', '/admin/funds/ledger?fund=PRIZE'], ['get', '/admin/funds/ledger.csv?fund=PRIZE'], ['post', '/admin/funds/entries', {}]]) {
       assert.equal((await child.api[method](path, payload)).status, 403, path);
     }
   });

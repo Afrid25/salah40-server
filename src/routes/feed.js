@@ -12,20 +12,31 @@ import { schemas } from './schemas.js';
 const people = allow('ADMIN', 'MENTOR', 'PARTICIPANT');
 const staff = allow('ADMIN', 'MENTOR');
 
-/** The optional `from` and `to` days of a ledger. */
+/** The optional `from` and `to` days and whether gifts with no day are kept (they are, unless `includeUndated=false`). */
 function rangeOf(query) {
-  const { from, to, fund } = query;
-  if (!FUNDS.includes(fund)) throw badRequest('INVALID_INPUT', ['fund']);
+  const { from, to, includeUndated } = query;
   for (const day of [from, to]) if (day !== undefined && !(typeof day === 'string' && isDate(day))) throw badRequest('INVALID_INPUT');
-  return { fund, from, to };
+  if (includeUndated !== undefined && !['true', 'false'].includes(includeUndated)) throw badRequest('INVALID_INPUT', ['includeUndated']);
+  return { from, to, isUndatedIncluded: includeUndated !== 'false' };
 }
 
-/** What every signed-in person sees on their home: today's counts and the notices. Money is for staff only. */
+/** One fund, as a ledger needs. */
+function fundRangeOf(query) {
+  if (!FUNDS.includes(query.fund)) throw badRequest('INVALID_INPUT', ['fund']);
+  return { fund: query.fund, ...rangeOf(query) };
+}
+
+/** What every signed-in person sees on their home: today's counts, the notices and each fund's totals. Who gave what is for staff only. */
 export function feedRoutes(config) {
   const r = Router();
   r.get('/feed/today-counts', people, async (req, res) => ok(res, await todayCounts(config, req.user.role !== 'PARTICIPANT')));
   r.get('/feed/notices', people, async (_req, res) => ok(res, await notices.current(todayIn(config.TIME_ZONE))));
-  r.get('/feed/funds', staff, async (_req, res) => ok(res, await funds.summary()));
+  r.get('/feed/funds', people, async (req, res) => ok(res, await funds.summary({ withRecent: req.user.role !== 'PARTICIPANT' })));
+  r.get('/feed/funds/entries', staff, async (req, res) => {
+    const { fund } = req.query;
+    if (fund !== undefined && !FUNDS.includes(fund)) throw badRequest('INVALID_INPUT', ['fund']);
+    ok(res, await funds.report(fund ? [fund] : FUNDS, rangeOf(req.query)));
+  });
   return r;
 }
 
@@ -34,13 +45,13 @@ export function adminFeedRoutes(config) {
   const r = Router();
   const admin = allow('ADMIN');
   const today = () => todayIn(config.TIME_ZONE);
-  r.get('/funds', admin, async (_req, res) => ok(res, await funds.summary()));
+  r.get('/funds', admin, async (_req, res) => ok(res, await funds.summary({ withRecent: true })));
   r.get('/funds/ledger', admin, async (req, res) => {
-    const { fund, ...range } = rangeOf(req.query);
+    const { fund, ...range } = fundRangeOf(req.query);
     ok(res, await funds.ledger(fund, range));
   });
   r.get('/funds/ledger.csv', admin, async (req, res) => {
-    const range = rangeOf(req.query);
+    const range = fundRangeOf(req.query);
     res.attachment(`salah40-${range.fund.toLowerCase()}-ledger.csv`).type('text/csv').send(funds.ledgerCsv((await funds.ledger(range.fund, range)).toReversed()));
   });
   r.post('/funds/entries', admin, body(schemas.fundEntry), async (req, res) => {
